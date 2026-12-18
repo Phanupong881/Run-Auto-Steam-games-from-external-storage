@@ -24,6 +24,13 @@
 #   ดิสก์ที่สั่งพัก/ปลุกคือดิสก์ที่เก็บเกมจริง (ตรวจจาก mount ของ library ตอนรัน ไม่ผูกชื่อ /dev/sdX และไม่ผูกช่อง USB)
 #   ใช้: ./install-autorun.sh --yes   ติดตั้งโปรแกรมที่ขาดโดยไม่ถามซ้ำ
 #   ถอดแบบเต็ม (eject) เมื่อต้องการ:  ~/.local/bin/steam-usb-launch.sh --eject
+# ตรวจไฟล์กับ GitHub: ก่อนติดตั้งอะไรทั้งสิ้น ตัวติดตั้งจะดึง install-autorun.sh และ steam-usb-launch.sh จาก
+#   https://github.com/Phanupong881/Run-Auto-Steam-games-from-external-storage (branch main) มาเทียบ sha256 กับไฟล์ที่รันอยู่
+#   - ไม่ตรง = ยกเลิกทันที (ไฟล์ที่ติดตั้งจะกลายเป็นต้นฉบับของ root ที่ trust ทั้งระบบ จึงต้องแน่ใจว่าเป็นตัวเดียวกับบน GitHub)
+#   - ต่อ GitHub ไม่ได้ = เตือน แล้วถามว่าจะไปต่อไหม (--yes = ไปต่อพร้อมคำเตือน)
+#   - แก้ไฟล์เอง/ใช้ fork: push ขึ้น GitHub ก่อน หรือใช้ --skip-github-check (หรือ env GH_REPO=user/repo GH_REF=branch)
+# ตรวจระบบ: ถ้าเป็น SteamOS จะรัน sudo steamos-readonly disable ก่อนติดตั้ง/ถอน และ steamos-readonly enable กลับเมื่อเสร็จงานที่ต้องเขียนระบบ
+#   (เปิดกลับเฉพาะกรณีที่ตัวติดตั้งเป็นคนปลดเอง; ถ้าสคริปต์ล้มเหลว/ถูกขัดจังหวะ ก็เปิดกลับให้เสมอ)
 # ต้องวาง steam-usb-launch.sh ไว้โฟลเดอร์เดียวกัน และรันด้วยผู้ใช้ปกติ (ไม่ใช่ root)
 # ทุก path อิงจากผู้ใช้ Linux ที่รันสคริปต์ ($HOME) ไม่มีชื่อผู้ใช้ฝังในไฟล์
 
@@ -48,7 +55,13 @@ REF_SUM="$SAFE_DIR/reference.sha256"
 PKG_MANIFEST="$SAFE_DIR/installed-pkgs"
 PKG_PROTECTED=" sudo util-linux coreutils procps procps-ng systemd udev systemd-udev gawk python python3 "   # โปรแกรมพื้นฐาน/อาจใช้อย่างอื่น: ไม่ถอนแม้ตัวติดตั้งเป็นคนลง
 
-ASSUME_YES=0; [[ "${1:-}" == "--yes" ]] && ASSUME_YES=1
+ASSUME_YES=0; SKIP_GH=0
+for _a in "$@"; do
+  case "$_a" in
+    --yes)               ASSUME_YES=1 ;;
+    --skip-github-check) SKIP_GH=1 ;;
+  esac
+done
 
 have() { command -v "$1" >/dev/null 2>&1 || [[ -x "/usr/sbin/$1" || -x "/sbin/$1" ]]; }
 if   command -v pacman  >/dev/null 2>&1; then PM=pacman
@@ -118,6 +131,94 @@ unregister_steam_inst() {   # ตัวถอน link compatdata / storage / sho
   return 0
 }
 
+# ---------- ตรวจระบบ: SteamOS (root filesystem เป็น read-only ต้องปลดล็อกก่อนเขียน /usr /etc) ----------
+OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
+OS_NAME="ไม่ทราบ"; IS_STEAMOS=0; STEAMOS_RO_DISABLED=0
+detect_os() {
+  local id="" idlike="" pretty="" sep=$'\x1f'
+  if [[ -r "$OS_RELEASE_FILE" ]]; then
+    IFS="$sep" read -r id idlike pretty < <( . "$OS_RELEASE_FILE" >/dev/null 2>&1; printf '%s\x1f%s\x1f%s\n' "${ID:-}" "${ID_LIKE:-}" "${PRETTY_NAME:-}" ) || true
+  fi
+  OS_NAME="${pretty:-${id:-ไม่ทราบ}}"
+  IS_STEAMOS=0
+  case " ${id,,} ${idlike,,} " in
+    *" steamos "*)
+      if command -v steamos-readonly >/dev/null 2>&1; then IS_STEAMOS=1
+      else echo "เตือน: ระบบเป็น SteamOS แต่ไม่พบคำสั่ง steamos-readonly — ข้ามการปลดล็อก read-only"; fi ;;
+  esac
+  return 0
+}
+steamos_unlock() {   # SteamOS: sudo steamos-readonly disable ก่อนเขียนระบบ (ถ้าปลดอยู่แล้วก่อนหน้านี้ = ไม่ใช่ของเรา ไม่เปิดกลับให้)
+  [[ $IS_STEAMOS -eq 1 && $STEAMOS_RO_DISABLED -eq 0 ]] || return 0
+  local st
+  st="$(sudo steamos-readonly status 2>/dev/null | head -n1 | tr -d '[:space:]')"
+  if [[ "$st" == disabled ]]; then
+    echo "SteamOS: read-only ถูกปลดไว้อยู่แล้ว — จะไม่เปิดกลับให้ (ไม่ใช่ตัวติดตั้งที่ปลด)"
+    return 0
+  fi
+  echo "ตรวจพบ SteamOS ($OS_NAME) — รัน: sudo steamos-readonly disable"
+  sudo steamos-readonly disable || { echo "ปลดล็อก read-only ไม่สำเร็จ — ยกเลิก (ตั้งรหัสผ่านผู้ใช้ด้วย passwd ก่อนถ้ายังไม่เคยตั้ง)"; exit 1; }
+  STEAMOS_RO_DISABLED=1
+  return 0
+}
+steamos_lock() {   # เปิด read-only กลับ (เรียกได้หลายครั้ง ทำงานเฉพาะเมื่อเราเป็นคนปลด)
+  [[ $STEAMOS_RO_DISABLED -eq 1 ]] || return 0
+  if sudo steamos-readonly enable; then
+    STEAMOS_RO_DISABLED=0
+    echo "SteamOS: เปิด read-only กลับแล้ว (steamos-readonly enable)"
+  else
+    echo "เตือน: เปิด read-only กลับไม่สำเร็จ — รันเอง: sudo steamos-readonly enable"
+  fi
+  return 0
+}
+trap steamos_lock EXIT                 # ไม่ว่าจะจบปกติ ล้มเหลว (exit 1) หรือถูกขัดจังหวะ ก็เปิดกลับให้
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
+detect_os
+
+# ---------- ตรวจไฟล์เทียบกับ GitHub ----------
+GH_REPO="${GH_REPO:-Phanupong881/Run-Auto-Steam-games-from-external-storage}"
+GH_REF="${GH_REF:-main}"
+gh_fetch() {   # $1=ชื่อไฟล์ใน repo  $2=ไฟล์ปลายทาง
+  local url="https://raw.githubusercontent.com/$GH_REPO/$GH_REF/$1"
+  if   command -v curl >/dev/null 2>&1; then curl -fsL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 40 -o "$2" "$url"
+  elif command -v wget >/dev/null 2>&1; then wget -q --https-only --timeout=15 -O "$2" "$url"
+  else return 127; fi
+}
+github_verify() {   # 0 = ผ่าน/ผู้ใช้ยอมไปต่อ ; 1 = ไฟล์ไม่ตรงกับ GitHub
+  local pair f src tmp want got ok=0 bad=0 unreach=0 ans
+  local -a pairs=("install-autorun.sh|$(readlink -f "$0")" "steam-usb-launch.sh|$HERE/steam-usb-launch.sh")
+  if [[ $SKIP_GH -eq 1 ]]; then echo "ข้ามการตรวจไฟล์กับ GitHub (--skip-github-check)"; return 0; fi
+  echo "ตรวจไฟล์เทียบกับ GitHub: $GH_REPO ($GH_REF)"
+  tmp="$(mktemp)"
+  for pair in "${pairs[@]}"; do
+    f="${pair%%|*}"; src="${pair#*|}"
+    if ! gh_fetch "$f" "$tmp" || [[ ! -s "$tmp" ]]; then
+      echo "  ? $f: ดึงจาก GitHub ไม่ได้ (ไม่มีอินเทอร์เน็ต/ไม่มีไฟล์นี้ใน repo)"; unreach=$((unreach+1)); continue
+    fi
+    want="$(sha256sum < "$tmp" | awk '{print $1}')"; got="$(sha256sum < "$src" | awk '{print $1}')"
+    if [[ "$want" == "$got" ]]; then
+      echo "  ✓ $f ตรงกับ GitHub (sha256 ${got:0:16}…)"; ok=$((ok+1))
+    else
+      echo "  ✗ $f ไม่ตรงกับ GitHub  (เครื่องนี้ ${got:0:16}…  GitHub ${want:0:16}…)"; bad=$((bad+1))
+    fi
+  done
+  rm -f "$tmp"
+  if [[ $bad -gt 0 ]]; then
+    echo "ไฟล์ไม่ตรงกับบน GitHub — อาจถูกแก้ไข ดาวน์โหลดไม่ครบ หรือเป็นคนละเวอร์ชัน จึงยกเลิกก่อนแตะระบบ"
+    echo "ถ้าแก้เองและตั้งใจ: push ไฟล์ที่แก้ขึ้น GitHub ก่อน หรือรันด้วย --skip-github-check"
+    return 1
+  fi
+  if [[ $unreach -gt 0 ]]; then
+    echo "เตือน: ตรวจกับ GitHub ไม่ครบ ($unreach ไฟล์) — ยืนยันความถูกต้องของไฟล์ไม่ได้"
+    if [[ $ASSUME_YES -eq 1 ]]; then echo "--yes: ไปต่อโดยไม่ได้ตรวจครบ"; return 0; fi
+    read -rp "ดำเนินการต่อโดยไม่ได้ตรวจกับ GitHub? [y/N] " ans
+    [[ "$ans" == [yY]* ]] || { echo "ยกเลิก"; return 1; }
+    return 0
+  fi
+  echo "ผ่านการตรวจ: ไฟล์ตรงกับ GitHub ทุกไฟล์"
+  return 0
+}
+
 if [[ "${1:-}" == "--remove" ]]; then
   have sudo || { echo "ไม่พบ sudo — ต้องใช้ sudo ลบไฟล์ระบบ ติดตั้ง/ตั้งค่า sudo ก่อน"; exit 1; }
   RUNTIME="${XDG_RUNTIME_DIR:-/tmp}"
@@ -131,6 +232,7 @@ if [[ "${1:-}" == "--remove" ]]; then
   [[ -s "$CONF_DIR/compat_links" ]] && echo "  symlink compatdata ของเกม non-Steam ใน Steam ที่สร้างไว้ (ลบเฉพาะ symlink ไม่แตะข้อมูลบน SSD)"
   [[ ${#PLAN_RM[@]} -eq 0 ]] || echo "  โปรแกรมที่ตัวติดตั้งลงไว้และไม่มีใครใช้แล้ว (จะถอน): ${PLAN_RM[*]}"
   [[ ${#PLAN_KEEP[@]} -eq 0 ]] || echo "  (ไม่ถอน: ${PLAN_KEEP[*]})"
+  [[ $IS_STEAMOS -eq 0 ]] || echo "  ระบบ: SteamOS — จะปลด read-only (sudo steamos-readonly disable) ระหว่างลบไฟล์ระบบ แล้วเปิดกลับเมื่อเสร็จ"
   if [[ "${2:-}" != "--yes" ]]; then
     read -rp "ยืนยันลบทั้งหมด? [y/N] " ans
     [[ "$ans" == [yY]* ]] || { echo "ยกเลิก"; exit 1; }
@@ -145,6 +247,7 @@ if [[ "${1:-}" == "--remove" ]]; then
   unregister_steam_inst
   rm -f "$UNIT" "$BOOT_UNIT" "$BIN" "$RUNTIME/steam-usb-launch.lock" "$RUNTIME/steam-usb-declined" "$RUNTIME"/steam-usb-watch-*.lock "$RUNTIME"/steam-usb-parked-*
   rm -rf "$CONF_DIR" "$LOGDIR_MAIN"
+  steamos_unlock   # SteamOS: ปลด read-only ก่อนลบไฟล์ระบบ/ถอนแพ็กเกจ
   sudo chattr -i "$REF_SH" "$REF_SUM" 2>/dev/null || true
   sudo rm -rf "$SAFE_DIR"
   sudo rm -f "$RULE" "$HELPER" "$SUDOERS"
@@ -152,6 +255,7 @@ if [[ "${1:-}" == "--remove" ]]; then
   systemctl --user daemon-reload
   sudo udevadm control --reload
   remove_unused_pkgs
+  steamos_lock     # เสร็จงานที่ต้องเขียนระบบแล้ว: เปิด read-only กลับ
   left=0
   for t in "${TARGETS[@]}"; do [[ -e "$t" ]] && { echo "ยังเหลือ: $t"; left=1; }; done
   if [[ $left -eq 0 ]]; then echo "ถอนการติดตั้งหมดแล้ว ไม่เหลือไฟล์ของระบบนี้"; fi
@@ -172,11 +276,15 @@ fi
 bash -n "$HERE/steam-usb-launch.sh" || { echo "สคริปต์หลักมี syntax error"; exit 1; }
 [[ -t 0 ]] || { echo "ต้องรันในเทอร์มินัล (ต้องถามยืนยัน USB)"; exit 1; }
 
+github_verify || exit 1   # ตรวจไฟล์กับ GitHub ก่อนแตะระบบใด ๆ
+
 echo "ผู้ใช้: $(id -un)  (home: $HOME)"
+echo "ระบบ: $OS_NAME$([[ $IS_STEAMOS -eq 1 ]] && echo '  [SteamOS: จะปลด read-only ระหว่างติดตั้ง แล้วเปิดกลับเมื่อเสร็จ]')"
 
 # 0) ติดตั้งโปรแกรมที่จำเป็น (เฉพาะที่ยังไม่มี) — sudo, hdparm สำหรับสั่ง SSD standby, udisks2 สำหรับ mount/unmount,
 #    python สำหรับเพิ่ม library ใน Steam, lsof ไว้บอกว่าโปรแกรมไหนถือสื่ออยู่, util-linux/procps/udev สำหรับคำสั่งพื้นฐาน
 have sudo || { echo "ไม่พบ sudo — ติดตั้งก่อนด้วยสิทธิ์ root (Arch/CachyOS: su -c 'pacman -S sudo' แล้วเพิ่มผู้ใช้ในกลุ่ม wheel) จากนั้นรันตัวติดตั้งใหม่"; exit 1; }
+steamos_unlock   # SteamOS: sudo steamos-readonly disable ก่อนติดตั้งแพ็กเกจ/เขียนไฟล์ระบบ (เปิดกลับหลังขั้น 3b)
 pkg_name() {   # $1=คำสั่งที่ขาด -> ชื่อแพ็กเกจของตัวจัดการแพ็กเกจที่ใช้อยู่
   case "$1" in
     hdparm)   echo hdparm ;;
@@ -206,12 +314,21 @@ else
   PRE_INSTALLED=(); for p in "${MISSING_PKGS[@]}"; do if pkg_installed "$p"; then PRE_INSTALLED+=("$p"); fi; done   # มีอยู่ก่อนแล้ว = ไม่ใช่ของเรา ไม่ถอนตอน --remove
   if [[ $ASSUME_YES -eq 1 ]]; then ans=y; else read -rp "ติดตั้งด้วย sudo ตอนนี้? [Y/n] " ans; fi
   if [[ "$ans" != [nN]* ]]; then
-    case "$PM" in
-      pacman) sudo pacman -S --needed --noconfirm "${MISSING_PKGS[@]}" ;;
-      apt)    sudo apt-get install -y "${MISSING_PKGS[@]}" ;;
-      dnf)    sudo dnf install -y "${MISSING_PKGS[@]}" ;;
-      zypper) sudo zypper --non-interactive install "${MISSING_PKGS[@]}" ;;
-    esac || echo "เตือน: ติดตั้งแพ็กเกจไม่สำเร็จ (Arch/CachyOS ลอง: sudo pacman -Syu แล้วรันตัวติดตั้งใหม่; SteamOS ต้อง sudo steamos-readonly disable ก่อน)"
+    install_pkgs() {
+      case "$PM" in
+        pacman) sudo pacman -S --needed --noconfirm "${MISSING_PKGS[@]}" ;;
+        apt)    sudo apt-get install -y "${MISSING_PKGS[@]}" ;;
+        dnf)    sudo dnf install -y "${MISSING_PKGS[@]}" ;;
+        zypper) sudo zypper --non-interactive install "${MISSING_PKGS[@]}" ;;
+      esac
+    }
+    inst_rc=0
+    install_pkgs || inst_rc=$?
+    if [[ $inst_rc -ne 0 && "$PM" == pacman && $IS_STEAMOS -eq 1 ]]; then   # SteamOS: keyring ของ pacman มักยังไม่ได้เตรียม
+      echo "SteamOS: เตรียม keyring ของ pacman แล้วลองติดตั้งอีกครั้ง"
+      { sudo pacman-key --init && sudo pacman-key --populate archlinux holo && install_pkgs; } && inst_rc=0
+    fi
+    [[ $inst_rc -eq 0 ]] || echo "เตือน: ติดตั้งแพ็กเกจไม่สำเร็จ (Arch/CachyOS ลอง: sudo pacman -Syu แล้วรันตัวติดตั้งใหม่; SteamOS ตัวติดตั้งปลด read-only ให้แล้ว — ตรวจอินเทอร์เน็ตแล้วรันใหม่)"
     # จดแพ็กเกจที่ตัวติดตั้งลงเอง (เฉพาะที่เพิ่งติดตั้งสำเร็จ) ไว้ในที่ปลอดภัย — ตอน --remove จะถอนเฉพาะตัวพวกนี้ที่ไม่มีใครใช้แล้ว
     NEW_PKGS=()
     for p in "${MISSING_PKGS[@]}"; do
@@ -360,6 +477,10 @@ else
 fi
 rm -f "$tmp"
 have hdparm || echo "เตือน: ยังไม่มี hdparm — พักแบบ sync อย่างเดียว (ติดตั้ง hdparm แล้วรันตัวติดตั้งใหม่เพื่อให้สั่ง SSD standby ได้)"
+
+# งานที่ต้องเขียนระบบเสร็จแล้ว (ขั้น 4-6 เขียนแค่ใน $HOME/USB): SteamOS เปิด read-only กลับก่อน
+# (ทำตรงนี้ ไม่รอท้ายสุด เพราะ Game Mode อาจรีสตาร์ท Steam/เทอร์มินัลระหว่างขั้น 6)
+steamos_lock
 
 echo
 echo "ติดตั้งเสร็จ  sha256 ของสคริปต์: $(sha256sum "$BIN" | cut -d' ' -f1)"

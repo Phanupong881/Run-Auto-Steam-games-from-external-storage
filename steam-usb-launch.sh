@@ -933,8 +933,22 @@ sc_resolve() {   # $1=ID $2=โฟลเดอร์ compatdata/<ID> จริ�
       [[ -n "$sd" ]] || sd="${SC_EXISTING_SD[$id]:-}"
     elif rel="$(sc_detect_exe "$dir")" && [[ -n "$rel" ]]; then
       t="$STEAM_ROOT/steamapps/compatdata/$id/pfx/drive_c/$rel"
+      # รายการมีอยู่ในไฟล์แต่ Target ว่าง: จดค่าที่ตรวจเจอลงไฟล์ให้เห็น/แก้ต่อได้ (ไม่ทับค่าที่ผู้ใช้ใส่เอง)
+      if [[ $has -eq 1 ]]; then
+        sc_json set "$id" Target "$t" >/dev/null 2>&1 && log "จด Target ที่ตรวจเจอลง $SHORTCUTS: [$id] $t"
+        [[ -n "$sd" ]] || sc_json set "$id" "Start in" "${t%/*}" >/dev/null 2>&1 || true
+      fi
     else
-      dlog "shortcut $id: ไม่พบ .exe ใน prefix — ข้าม (ใส่ Target เองใน $SHORTCUTS)"; return 1
+      # ไม่พบ .exe: ยังจดรายการ (รหัส compatdata + ชื่อ) ลง shortcuts.json ให้อัตโนมัติ แล้วให้ผู้ใช้ใส่ Target เอง
+      if [[ $has -eq 0 ]]; then
+        name="$(compat_game_name "$dir" "$id")"
+        if sc_json add "$id" "$name" "" "" "" ""; then
+          log "จดรหัส compatdata $id ลง $SHORTCUTS แล้ว (ยังไม่พบ .exe — ใส่ Target เอง หรือ: $0 --target $id \"path\")"
+        else
+          dlog "shortcut $id: เขียน $SHORTCUTS ไม่สำเร็จ"
+        fi
+      fi
+      dlog "shortcut $id: ไม่พบ .exe ใน prefix — ข้ามการสร้าง shortcut (ใส่ Target เองใน $SHORTCUTS)"; return 1
     fi
   fi
   SC_EXE="$(sc_abs_target "$id" "$t")" || return 1
