@@ -326,6 +326,7 @@ NEED_SC=0; SC_SPEC_FILE=""
 SC_NAME=""; SC_EXE=""; SC_DIR=""; SC_DIRX=0; SC_OPT=""; SC_PROTON=""
 declare -A SC_EXISTING=()
 declare -A SC_EXISTING_SD=()
+declare -A SC_RESETCHK=()   # ไฟล์ shortcuts.json ที่ตรวจแล้วว่าเป็นตัวอย่างจาก GitHub หรือไม่ (รอบนี้)
 declare -A SC_VCACHE=()   # ผลตรวจโครงสร้าง shortcuts.json ต่อไฟล์ (รอบนี้)
 
 sc_py() {   # sc_py check|apply|list|remove STEAM_ROOT SPEC|- [CREATED_FILE]
@@ -840,6 +841,35 @@ if mode == "migrate":   # แปลง shortcuts.conf (INI เดิม) -> shor
     print("ย้ายค่าจาก shortcuts.conf มาเป็น shortcuts.json แล้ว (%d รายการ)" % len(d["shortcuts"]))
     sys.exit(0)
 
+if mode == "reset-example":   # ไฟล์ตรงกับตัวอย่างจาก GitHub (ยังไม่เคยใส่เกมจริง) -> แทนที่ด้วย JSON เปล่า ให้สคริปต์สร้างรายการเกมใหม่เอง
+    ref = args[0] if args else ""
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        sys.exit(1)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            cur = json.load(fh)
+        cs = cur["shortcuts"]
+        assert isinstance(cs, dict)
+    except Exception:
+        sys.exit(1)
+    def norm(sc):
+        return json.dumps(sc, sort_keys=True, ensure_ascii=False)
+    same = False
+    if ref and os.path.isfile(ref):
+        try:
+            with open(ref, encoding="utf-8") as fh:
+                rs = json.load(fh)["shortcuts"]
+            same = isinstance(rs, dict) and norm(cs) == norm(rs)
+        except Exception:
+            same = False
+    if not same:   # ไม่มี reference: ใช้ลักษณะของตัวอย่างมาตรฐาน (มีแค่คีย์ "Example" ที่ไม่ใช่เลข ID)
+        same = len(cs) > 0 and all((not str(k).isdigit()) and isinstance(v, dict) and str(v.get("Name", "")) == "Example" for k, v in cs.items())
+    if not same:
+        sys.exit(1)
+    save({"_comment": HEADER, "shortcuts": {}})
+    print("reset")
+    sys.exit(0)
+
 fail("sc_json: โหมดไม่ถูกต้อง: %s" % mode)
 PY
 }
@@ -1001,6 +1031,16 @@ sc_prepare() {   # สร้าง spec ของทุก non-Steam compatdata 
     is_shortcut_id "$id" || continue
     [[ -L "$STEAM_ROOT/steamapps/compatdata/$id" ]] || { dlog "shortcut $id: ยังไม่มี symlink compatdata — ข้าม"; continue; }
     SHORTCUTS="$(sc_file_for "${LIB_OF_APP[$id]}")"   # shortcuts.json ของสื่อที่ ID นี้อยู่
+    if [[ -s "$SHORTCUTS" && -z "${SC_RESETCHK["$SHORTCUTS"]:-}" ]]; then   # ไฟล์ยังเป็นตัวอย่างจาก GitHub -> แทนที่ด้วยไฟล์เปล่า แล้วสร้างรายการเกมจริงใหม่
+      SC_RESETCHK["$SHORTCUTS"]=1
+      _ref=""
+      if [[ -n "${GH_JSON_REF:-}" && -s "$GH_JSON_REF" ]]; then _ref="$GH_JSON_REF"
+      elif ref_json_ok && gh_json_valid "$REF_JSON"; then _ref="$REF_JSON"; fi
+      if [[ "$(sc_json reset-example "$_ref" 2>/dev/null)" == reset ]]; then
+        SC_VCACHE=()
+        log "shortcuts.json ตรงกับตัวอย่างจาก GitHub — แทนที่ด้วยไฟล์ใหม่แล้วสร้างรายการเกมจากสื่อนี้: $SHORTCUTS"
+      fi
+    fi
     if [[ -s "$SHORTCUTS" ]]; then   # ตรวจโครงสร้างไฟล์ก่อนใช้ (เทียบ GitHub / ไฟล์ที่ดาวน์โหลดไว้) — ไม่ตรง = ไม่ใช้ไฟล์นี้
       if [[ -z "${SC_VCACHE["$SHORTCUTS"]:-}" ]]; then
         sc_validate "$SHORTCUTS"; SC_VCACHE["$SHORTCUTS"]=$?
