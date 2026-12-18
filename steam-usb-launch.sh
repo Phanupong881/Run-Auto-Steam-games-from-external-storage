@@ -37,6 +37,10 @@
 #   ./steam-usb-launch.sh --unregister-steam    ถอน symlink compatdata, storage, shortcut + Proton mapping ที่สคริปต์เพิ่มไว้ใน Steam (install-autorun.sh --remove เรียกใช้ตัวนี้)
 #   (อัตโนมัติ) เสียบ SSD ใหม่ที่มี compatdata/<ID> -> หา .exe ใน prefix จด Target ลง shortcuts.json แล้วสร้าง shortcut + Proton ใน Library
 #               (ปิด Steam ชั่วคราวแบบเดียวกับตอนเพิ่ม storage; ถ้ามี shortcut ของ ID นั้นอยู่แล้วจะใช้ Exe เดิม ไม่ทับ; ปิดฟีเจอร์: conf shortcuts=off)
+#   ./steam-usb-launch.sh --check               ตรวจสคริปต์เทียบกับ GitHub (ออนไลน์) / ไฟล์ที่ดาวน์โหลดไว้ (ออฟไลน์) และตรวจโครงสร้าง shortcuts.json บนสื่อ
+#   ./steam-usb-launch.sh --github-check block|warn|off   ไม่ตรงกับ GitHub = ปฏิเสธรัน (block, ค่าเริ่มต้น) | เตือนแล้วรันต่อ (warn) | ไม่ตรวจ (off)
+#   (อัตโนมัติ) ทุกครั้งที่รันเกม: ออนไลน์ = เทียบกับ GitHub ; ออฟไลน์ = ใช้ไฟล์ที่ตัวติดตั้งดาวน์โหลดไว้ในที่ปลอดภัยเป็นตัวตรวจ ; shortcuts.json โครงสร้างไม่ตรง = ไม่ใช้ไฟล์นั้นสร้าง shortcut
+#   env: GH_CHECK=block|warn|off  GH_CHECK_TTL (วินาที จำผลตรวจ, ค่าเริ่มต้น 900)  GH_REPO=user/repo  GH_REF=branch
 #   env: SHORTCUT_MIN_ID (ค่าเริ่มต้น 2147483648) = เลข compatdata ที่ >= ค่านี้ ถือเป็น shortcut non-Steam
 #        ALLOWED_FS, GAME_MODE, STORAGE_WAIT, LAUNCH_DELAY, SYNC_EVERY, LAUNCH_VERIFY, LAUNCH_RETRIES, WATCH_INTERVAL
 
@@ -322,6 +326,7 @@ NEED_SC=0; SC_SPEC_FILE=""
 SC_NAME=""; SC_EXE=""; SC_DIR=""; SC_DIRX=0; SC_OPT=""; SC_PROTON=""
 declare -A SC_EXISTING=()
 declare -A SC_EXISTING_SD=()
+declare -A SC_VCACHE=()   # ผลตรวจโครงสร้าง shortcuts.json ต่อไฟล์ (รอบนี้)
 
 sc_py() {   # sc_py check|apply|list|remove STEAM_ROOT SPEC|- [CREATED_FILE]
   SC_BAKDIR="$CONF_DIR/backup" python3 -I - "$@" <<'PY'
@@ -996,6 +1001,16 @@ sc_prepare() {   # สร้าง spec ของทุก non-Steam compatdata 
     is_shortcut_id "$id" || continue
     [[ -L "$STEAM_ROOT/steamapps/compatdata/$id" ]] || { dlog "shortcut $id: ยังไม่มี symlink compatdata — ข้าม"; continue; }
     SHORTCUTS="$(sc_file_for "${LIB_OF_APP[$id]}")"   # shortcuts.json ของสื่อที่ ID นี้อยู่
+    if [[ -s "$SHORTCUTS" ]]; then   # ตรวจโครงสร้างไฟล์ก่อนใช้ (เทียบ GitHub / ไฟล์ที่ดาวน์โหลดไว้) — ไม่ตรง = ไม่ใช้ไฟล์นี้
+      if [[ -z "${SC_VCACHE["$SHORTCUTS"]:-}" ]]; then
+        sc_validate "$SHORTCUTS"; SC_VCACHE["$SHORTCUTS"]=$?
+        if [[ "${SC_VCACHE["$SHORTCUTS"]}" != 0 ]]; then
+          logn "shortcuts.json โครงสร้างไม่ตรง (เทียบกับ $SC_REF_SRC) — ไม่ใช้ไฟล์นี้สร้าง shortcut: $SHORTCUTS"
+          while IFS= read -r _l; do [[ -n "$_l" ]] && log "  - $_l"; done <<<"$SC_PROBLEMS"
+        fi
+      fi
+      [[ "${SC_VCACHE["$SHORTCUTS"]}" == 0 ]] || continue
+    fi
     sc_resolve "$id" "${COMPAT_DIR_OF[$id]}" "${LIB_OF_APP[$id]}" || continue
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SC_NAME" "$SC_EXE" "$SC_DIR" "$SC_DIRX" "$SC_OPT" "$SC_PROTON" >> "$spec"
     n=$((n+1))
@@ -1604,6 +1619,161 @@ sc_media_file_for_id() {   # $1=ID -> path shortcuts.json บนสื่อท�
   return 1
 }
 
+# >>> github-check
+# ---------- ตรวจกับ GitHub (ออนไลน์) / ไฟล์ที่ดาวน์โหลดไว้ (ออฟไลน์) + ตรวจโครงสร้าง shortcuts.json ----------
+# ตัวตรวจมี 2 ชั้น:
+#   ออฟไลน์ : ใช้ไฟล์ที่ตัวติดตั้งดาวน์โหลด/ตรวจกับ GitHub แล้วเก็บไว้ในที่ปลอดภัยของ root ($SAFE_DIR: reference.sh + reference-shortcuts.json)
+#   ออนไลน์ : ดึงไฟล์จาก GitHub มาเทียบ sha256 ของสคริปต์ที่กำลังรัน (ผลที่ตรวจแล้วจำไว้ GH_CHECK_TTL วินาที ไม่ถ่วงทุกครั้งที่เสียบ)
+#             ไม่ตรง = block (ปฏิเสธรัน) หรือ warn (เตือนแล้วรันต่อ) ตามค่า githubcheck ; ต่อ GitHub ไม่ได้ = ถอยไปใช้ชั้นออฟไลน์
+# โครงสร้าง shortcuts.json (ไม่เทียบค่า เทียบแค่คีย์/ชนิดข้อมูล) เทียบกับ shortcuts.json บน GitHub (ออนไลน์) หรือ reference ที่ดาวน์โหลดไว้ (ออฟไลน์)
+GH_REPO="${GH_REPO:-Phanupong881/Run-Auto-Steam-games-from-external-storage}"
+GH_REF="${GH_REF:-main}"
+GH_CACHE="$CONF_DIR/github_check"
+GH_TTL="${GH_CHECK_TTL:-900}"
+REF_JSON="$SAFE_DIR/reference-shortcuts.json"
+GH_JSON_REF=""; GH_STATE="unknown"; GH_REMOTE_HASH=""; SC_PROBLEMS=""; SC_REF_SRC=""
+trap '[[ -n "${GH_JSON_REF:-}" ]] && rm -f "$GH_JSON_REF"' EXIT
+
+gh_mode() {   # block (ค่าเริ่มต้น) | warn | off
+  local v; v="${GH_CHECK:-$(conf_get githubcheck)}"
+  case "${v,,}" in off|no|false|0) echo off ;; warn) echo warn ;; *) echo block ;; esac
+}
+gh_get() {   # $1=ชื่อไฟล์ใน repo $2=ปลายทาง ; timeout สั้น ไม่ให้เสียบ SSD แล้วค้างตอนไม่มีเน็ต
+  local url="https://raw.githubusercontent.com/$GH_REPO/$GH_REF/$1?nocache=$(date +%s)"
+  if   command -v curl >/dev/null 2>&1; then curl -fsL --proto '=https' --tlsv1.2 --connect-timeout "${GH_CONNECT:-3}" --max-time "${GH_MAXTIME:-8}" -o "$2" "$url"
+  elif command -v wget >/dev/null 2>&1; then wget -q --https-only --timeout="${GH_MAXTIME:-8}" -O "$2" "$url"
+  else return 127; fi
+}
+gh_looks_like_script() {   # กัน captive portal/หน้า error ที่ตอบ 200 แต่ไม่ใช่สคริปต์
+  [[ -s "$1" && "$(head -n1 "$1" 2>/dev/null)" == '#!/usr/bin/env bash' ]] && grep -q -m1 '^# steam-usb-launch.sh' "$1" 2>/dev/null
+}
+gh_json_valid() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 -I -c 'import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+sys.exit(0 if isinstance(d,dict) and isinstance(d.get("shortcuts"),dict) else 1)' "$1" 2>/dev/null
+}
+ref_json_ok() {   # reference-shortcuts.json ในที่ปลอดภัย: ของ root, ไม่ใช่ symlink, คนอื่นแก้ไม่ได้
+  local f u m
+  for f in "$SAFE_DIR" "$REF_JSON"; do
+    [[ -e "$f" && ! -L "$f" ]] || return 1
+    read -r u m < <(stat -c '%u %a' "$f" 2>/dev/null) || return 1
+    [[ "$u" == 0 ]] && (( (8#$m & 8#022) == 0 )) || return 1
+  done
+  return 0
+}
+gh_check() {   # $1=1 บังคับเช็กใหม่ (ไม่ใช้ผลที่จำไว้) ; ตั้ง GH_STATE = ok | mismatch | offline
+  local tmp lh rh now key c_ts="" c_st="" c_lh="" c_rh=""
+  GH_STATE="offline"; GH_REMOTE_HASH=""
+  lh="$(sha_of "$SELF")"; now="$(date +%s)"
+  key="$lh@$GH_REPO@$GH_REF"   # ผลที่จำไว้ใช้ได้เฉพาะสคริปต์ตัวเดิม + repo/branch เดิม
+  if [[ "${1:-0}" != 1 && -r "$GH_CACHE" ]]; then
+    IFS=$'\t' read -r c_ts c_st c_lh c_rh < "$GH_CACHE" || true
+    if [[ "$c_ts" =~ ^[0-9]+$ && "$c_lh" == "$key" && ( "$c_st" == ok || "$c_st" == mismatch ) ]] && (( now - c_ts < GH_TTL )); then
+      GH_STATE="$c_st"; GH_REMOTE_HASH="$c_rh"; dlog "github: ใช้ผลที่ตรวจไว้เมื่อ $((now-c_ts)) วินาทีก่อน ($c_st)"; return 0
+    fi
+  fi
+  tmp="$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/steam-usb-gh.XXXXXX")" || return 0
+  if gh_get steam-usb-launch.sh "$tmp" && gh_looks_like_script "$tmp"; then
+    rh="$(sha_of "$tmp")"; GH_REMOTE_HASH="$rh"
+    if [[ "$rh" == "$lh" ]]; then GH_STATE=ok; else GH_STATE=mismatch; fi
+    printf '%s\t%s\t%s\t%s\n' "$now" "$GH_STATE" "$key" "$rh" > "$GH_CACHE" 2>/dev/null && chmod 600 "$GH_CACHE" 2>/dev/null
+    # แถม shortcuts.json จาก GitHub ไว้เป็นตัวเทียบโครงสร้างรอบนี้ (ถ้าไม่ได้/ไม่ใช่ JSON ที่ใช้ได้ = ใช้ reference ที่ดาวน์โหลดไว้)
+    if gh_get shortcuts.json "$tmp" && gh_json_valid "$tmp"; then
+      GH_JSON_REF="$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/steam-usb-ghref.XXXXXX")" && cp -f "$tmp" "$GH_JSON_REF" || GH_JSON_REF=""
+    fi
+  fi
+  rm -f "$tmp"
+  return 0
+}
+gh_gate() {   # เรียกก่อนแตะ USB ทุกครั้งที่รันเกม
+  local mode lh; mode="$(gh_mode)"
+  if [[ "$mode" == off ]]; then dlog "github: ปิดการตรวจ (githubcheck=off)"; return 0; fi
+  gh_check 0
+  lh="$(sha_of "$SELF")"
+  case "$GH_STATE" in
+    ok) dlog "github: สคริปต์ตรงกับ GitHub (sha256 ${lh:0:16})" ;;
+    mismatch)
+      if [[ "$mode" == block ]]; then
+        die_n "ไม่รัน: สคริปต์ไม่ตรงกับบน GitHub (เครื่อง ${lh:0:12}… / GitHub ${GH_REMOTE_HASH:0:12}…) — อัปเดตด้วย install-autorun.sh หรือถ้าเชื่อใจเวอร์ชันนี้: $0 --github-check warn"
+      else
+        logn "เตือน: สคริปต์ไม่ตรงกับบน GitHub (เครื่อง ${lh:0:12}… / GitHub ${GH_REMOTE_HASH:0:12}…) — รันต่อเพราะ githubcheck=warn; อัปเดตด้วย install-autorun.sh"
+      fi ;;
+    *)
+      if ref_hash >/dev/null 2>&1; then log "ออฟไลน์ (ต่อ GitHub ไม่ได้): ใช้ไฟล์ที่ดาวน์โหลดไว้ใน $SAFE_DIR เป็นตัวตรวจ"
+      else log "ออฟไลน์ และยังไม่มีไฟล์ที่ดาวน์โหลดไว้ใช้ตรวจ — ใช้การตรวจในเครื่องเท่านั้น (รัน install-autorun.sh ตอนมีอินเทอร์เน็ต)"; fi ;;
+  esac
+  return 0
+}
+sc_validate() {   # $1=shortcuts.json ; 0 = โครงสร้างตรง, 1 = ไม่ตรง, 2 = อ่านไม่ได้ ; รายละเอียดใน SC_PROBLEMS, ตัวเทียบใน SC_REF_SRC
+  local ref="" rc
+  SC_PROBLEMS=""; SC_REF_SRC="โครงสร้างมาตรฐานในสคริปต์"
+  command -v python3 >/dev/null 2>&1 || return 0
+  if [[ -n "$GH_JSON_REF" && -s "$GH_JSON_REF" ]]; then ref="$GH_JSON_REF"; SC_REF_SRC="shortcuts.json บน GitHub"
+  elif ref_json_ok && gh_json_valid "$REF_JSON"; then ref="$REF_JSON"; SC_REF_SRC="shortcuts.json ที่ดาวน์โหลดไว้ (ออฟไลน์)"; fi
+  SC_PROBLEMS="$(python3 -I - "$1" "$ref" <<'PY'
+import json, sys
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+path, ref = sys.argv[1], sys.argv[2]
+BUILTIN_TOP = {"shortcuts": "object"}
+BUILTIN_ENTRY = {"Name": "string", "Target": "string", "Start in": "string",
+                 "Launch options": "string", "Proton": "string", "Disabled": "boolean"}
+def typ(v):
+    if isinstance(v, bool): return "boolean"
+    if isinstance(v, str): return "string"
+    if isinstance(v, dict): return "object"
+    if isinstance(v, list): return "array"
+    if v is None: return "null"
+    return "number"
+def load(p):
+    with open(p, encoding="utf-8") as fh:
+        return json.load(fh)
+try:
+    doc = load(path)
+except Exception as ex:
+    print("อ่าน JSON ไม่ได้: %s" % ex); sys.exit(2)
+if not isinstance(doc, dict):
+    print("รากของไฟล์ต้องเป็น object"); sys.exit(1)
+top, entry = dict(BUILTIN_TOP), dict(BUILTIN_ENTRY)
+if ref:
+    try:
+        r = load(ref)
+        if isinstance(r, dict) and isinstance(r.get("shortcuts"), dict):
+            top = {k: typ(v) for k, v in r.items() if k != "_comment"}
+            for v in r["shortcuts"].values():
+                if isinstance(v, dict) and v:
+                    entry = {k: typ(x) for k, x in v.items()}
+                    break
+    except Exception:
+        pass
+probs = []
+for k, t in top.items():
+    if k not in doc: probs.append('ขาดคีย์ระดับบน "%s"' % k)
+    elif typ(doc[k]) != t: probs.append('"%s" ต้องเป็น %s แต่เป็น %s' % (k, t, typ(doc[k])))
+for k in doc:
+    if k != "_comment" and k not in top: probs.append('มีคีย์ระดับบนที่ไม่รู้จัก "%s"' % k)
+sc = doc.get("shortcuts")
+if isinstance(sc, dict):
+    for sid, e in sc.items():
+        if not sid.isdigit(): probs.append('key "%s" ต้องเป็นเลขโฟลเดอร์ compatdata' % sid); continue
+        if not isinstance(e, dict): probs.append("[%s] ต้องเป็น object" % sid); continue
+        for k, t in entry.items():
+            if k not in e: probs.append('[%s] ขาดฟิลด์ "%s"' % (sid, k))
+            elif typ(e[k]) != t: probs.append('[%s] "%s" ต้องเป็น %s แต่เป็น %s' % (sid, k, t, typ(e[k])))
+        for k in e:
+            if k not in entry: probs.append('[%s] มีฟิลด์ที่ไม่รู้จัก "%s"' % (sid, k))
+for p in probs[:20]: print(p)
+if len(probs) > 20: print("... และอีก %d รายการ" % (len(probs) - 20))
+sys.exit(1 if probs else 0)
+PY
+)"; rc=$?
+  return $rc
+}
+# <<< github-check
+
 # ---------- คำสั่งจัดการ ----------
 VERIFY=0; SCAN_ONLY=0; SETUP=0; PREFLIGHT=0; BOOT=0; LINK_ONLY=0
 case "${1:-}" in
@@ -1820,6 +1990,39 @@ case "${1:-}" in
     echo
     echo "ต้องผ่านทุกข้อจึงจะถูกสแกน: BUS=usb หรือ sd (SD card), FS อยู่ใน [$ALLOWED_FS], TRUSTED=yes, NOSUID/DEV=ok"
     exit 0 ;;
+  --check)
+    echo "ผู้ใช้: $USER_NAME   โหมดตรวจ GitHub: $(gh_mode)"; chk_rc=0
+    if rh="$(ref_hash 2>/dev/null)"; then
+      echo "ไฟล์ที่ดาวน์โหลดไว้ (ที่ปลอดภัย $SAFE_DIR): พร้อม sha256 ${rh:0:16}…"
+      if [[ "$(sha_of "$SELF")" == "$rh" ]]; then echo "  ✓ สคริปต์ที่รันตรงกับไฟล์ที่ดาวน์โหลดไว้"; else echo "  ✗ สคริปต์ที่รันไม่ตรงกับไฟล์ที่ดาวน์โหลดไว้"; chk_rc=1; fi
+    else
+      echo "ไฟล์ที่ดาวน์โหลดไว้: ยังไม่มี/ไม่พร้อม (รัน install-autorun.sh ตอนมีอินเทอร์เน็ต)"
+    fi
+    gh_check 1
+    case "$GH_STATE" in
+      ok)       echo "GitHub: ✓ ตรงกับ GitHub ($GH_REPO @ $GH_REF)" ;;
+      mismatch) echo "GitHub: ✗ ไม่ตรง (เครื่อง $(sha_of "$SELF" | cut -c1-12)… / GitHub ${GH_REMOTE_HASH:0:12}…) — อัปเดตด้วย install-autorun.sh"; chk_rc=1 ;;
+      *)        echo "GitHub: ต่อไม่ได้ (ออฟไลน์) — ใช้ไฟล์ที่ดาวน์โหลดไว้เป็นตัวตรวจ" ;;
+    esac
+    n=0
+    while read -r f; do
+      n=1; echo "shortcuts.json: $f"
+      if [[ ! -s "$f" ]]; then echo "  (ยังไม่มี/ว่าง — จะสร้างให้เองเมื่อรันเกมจากสื่อนี้)"; continue; fi
+      sc_validate "$f"; r=$?
+      if [[ $r -eq 0 ]]; then echo "  ✓ โครงสร้างตรงกับ $SC_REF_SRC"
+      else echo "  ✗ โครงสร้างไม่ตรง (เทียบกับ $SC_REF_SRC):"; sed 's/^/      - /' <<<"$SC_PROBLEMS"; chk_rc=1; fi
+    done < <(sc_media_files)
+    [[ $n -eq 1 ]] || echo "(ไม่พบสื่อที่ trust ที่เสียบอยู่ — ข้ามการตรวจ shortcuts.json)"
+    exit $chk_rc ;;
+  --github-check)
+    [[ $# -eq 2 ]] || { echo "ใช้: $0 --github-check block|warn|off   (ตอนนี้: $(gh_mode))"; exit 1; }
+    case "${2,,}" in
+      block) conf_set githubcheck block && echo "ไม่ตรงกับ GitHub = ปฏิเสธรัน (ออฟไลน์ใช้ไฟล์ที่ดาวน์โหลดไว้ตรวจ)" ;;
+      warn)  conf_set githubcheck warn  && echo "ไม่ตรงกับ GitHub = เตือนแล้วรันต่อ" ;;
+      off)   conf_set githubcheck off   && echo "ปิดการตรวจกับ GitHub (ยังตรวจกับไฟล์ที่ดาวน์โหลดไว้ในเครื่องตามเดิม)" ;;
+      *)     echo "ใช้: $0 --github-check block|warn|off"; exit 1 ;;
+    esac
+    exit 0 ;;
   --setup)  SETUP=1; shift ;;
   --verify) VERIFY=1; shift ;;
   --scan)   SCAN_ONLY=1; shift ;;
@@ -1865,6 +2068,9 @@ fi
 # ---------- กันรันซ้อน ----------
 exec 9>"$LOCK"
 flock -n 9 || { log "กำลังทำงานอยู่แล้ว"; exit 0; }
+
+# ---------- ตรวจกับ GitHub / ไฟล์ที่ดาวน์โหลดไว้ ก่อนแตะ USB ----------
+[[ $PREFLIGHT -eq 1 ]] || gh_gate
 
 # ---------- 1) mount เฉพาะ USB ที่ trust + ตรวจ filesystem/ตัวเลือก mount ----------
 FRESH_MOUNT=0

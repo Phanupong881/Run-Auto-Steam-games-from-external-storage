@@ -29,6 +29,8 @@
 #   - ไม่ตรง = ยกเลิกทันที (ไฟล์ที่ติดตั้งจะกลายเป็นต้นฉบับของ root ที่ trust ทั้งระบบ จึงต้องแน่ใจว่าเป็นตัวเดียวกับบน GitHub)
 #   - ต่อ GitHub ไม่ได้ = เตือน แล้วถามว่าจะไปต่อไหม (--yes = ไปต่อพร้อมคำเตือน)
 #   - แก้ไฟล์เอง/ใช้ fork: push ขึ้น GitHub ก่อน หรือใช้ --skip-github-check (หรือ env GH_REPO=user/repo GH_REF=branch)
+# ตรวจตอนรันเกม (steam-usb-launch.sh): ออนไลน์ = เทียบกับ GitHub ; ออฟไลน์ = ใช้ไฟล์ที่ตัวติดตั้งดาวน์โหลดเก็บไว้ในที่ปลอดภัย (reference.sh + reference-shortcuts.json)
+#   และตรวจโครงสร้าง shortcuts.json เทียบกับ shortcuts.json จาก GitHub (ดู: steam-usb-launch.sh --check)
 # ตรวจระบบ: ถ้าเป็น SteamOS จะรัน sudo steamos-readonly disable ก่อนติดตั้ง/ถอน และ steamos-readonly enable กลับเมื่อเสร็จงานที่ต้องเขียนระบบ
 #   (เปิดกลับเฉพาะกรณีที่ตัวติดตั้งเป็นคนปลดเอง; ถ้าสคริปต์ล้มเหลว/ถูกขัดจังหวะ ก็เปิดกลับให้เสมอ)
 # ต้องวาง steam-usb-launch.sh ไว้โฟลเดอร์เดียวกัน และรันด้วยผู้ใช้ปกติ (ไม่ใช่ root)
@@ -53,6 +55,7 @@ LOGDIR_MAIN="${XDG_STATE_HOME:-$HOME/.local/state}/steam-usb-launch"
 SAFE_DIR="/usr/local/lib/steam-usb-launch"            # ที่ปลอดภัย (ของ root): สำเนาต้นฉบับ + sha256 + รายการแพ็กเกจที่ตัวติดตั้งลงไว้
 REF_SH="$SAFE_DIR/reference.sh"
 REF_SUM="$SAFE_DIR/reference.sha256"
+REF_JSON="$SAFE_DIR/reference-shortcuts.json"          # shortcuts.json ที่ดาวน์โหลดจาก GitHub ไว้เทียบโครงสร้างตอนออฟไลน์
 PKG_MANIFEST="$SAFE_DIR/installed-pkgs"
 PKG_PROTECTED=" sudo util-linux coreutils procps procps-ng systemd udev systemd-udev gawk python python3 "   # โปรแกรมพื้นฐาน/อาจใช้อย่างอื่น: ไม่ถอนแม้ตัวติดตั้งเป็นคนลง
 
@@ -249,7 +252,7 @@ if [[ "${1:-}" == "--remove" ]]; then
   rm -f "$UNIT" "$BOOT_UNIT" "$BIN" "$RUNTIME/steam-usb-launch.lock" "$RUNTIME/steam-usb-declined" "$RUNTIME"/steam-usb-watch-*.lock "$RUNTIME"/steam-usb-parked-*
   rm -rf "$CONF_DIR" "$LOGDIR_MAIN"
   steamos_unlock   # SteamOS: ปลด read-only ก่อนลบไฟล์ระบบ/ถอนแพ็กเกจ
-  sudo chattr -i "$REF_SH" "$REF_SUM" 2>/dev/null || true
+  sudo chattr -i "$REF_SH" "$REF_SUM" "$REF_JSON" 2>/dev/null || true
   sudo rm -rf "$SAFE_DIR"
   sudo rm -f "$RULE" "$HELPER" "$SUDOERS"
   sudo rmdir "$(dirname "$HELPER")" 2>/dev/null || true   # ลบเฉพาะกรณีว่างเปล่า
@@ -371,13 +374,27 @@ mkdir -p "$HOME/.local/bin" "$UNIT_DIR"
 #     ใช้เทียบกับสำเนาบน USB เกมถัดไป: เหมือนต้นฉบับทุกไบต์ => trust เองและเล่นได้ทันที
 sum_tmp="$(mktemp)"
 sudo install -d -m 755 -o root -g root "$SAFE_DIR"
-sudo chattr -i "$REF_SH" "$REF_SUM" 2>/dev/null || true
+sudo chattr -i "$REF_SH" "$REF_SUM" "$REF_JSON" 2>/dev/null || true
 sudo install -m 755 -o root -g root "$HERE/steam-usb-launch.sh" "$REF_SH"
 REF_HASH="$(sha256sum "$REF_SH" | awk '{print $1}')"
 printf '%s\n' "$REF_HASH" > "$sum_tmp"
 sudo install -m 644 -o root -g root "$sum_tmp" "$REF_SUM"
 rm -f "$sum_tmp"
+# reference ของโครงสร้าง shortcuts.json: ดาวน์โหลดจาก GitHub (ไม่ใช้ไฟล์ในเครื่องที่ผู้ใช้อาจแก้/ใส่ค่าไว้) ; ต่อไม่ได้ = ใช้ shortcuts.json ข้างตัวติดตั้งถ้าโครงสร้างถูก
+json_tmp="$(mktemp)"; json_src=""
+if [[ $SKIP_GH -eq 0 ]] && gh_fetch shortcuts.json "$json_tmp" && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and isinstance(d.get("shortcuts"),dict) else 1)' "$json_tmp" 2>/dev/null; then
+  json_src="GitHub"
+elif [[ -f "$HERE/shortcuts.json" ]] && cp -f "$HERE/shortcuts.json" "$json_tmp" && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and isinstance(d.get("shortcuts"),dict) else 1)' "$json_tmp" 2>/dev/null; then
+  json_src="ไฟล์ในเครื่อง ($HERE/shortcuts.json)"
+fi
+if [[ -n "$json_src" ]]; then
+  sudo install -m 644 -o root -g root "$json_tmp" "$REF_JSON" && echo "เก็บ reference โครงสร้าง shortcuts.json แล้ว (จาก $json_src): $REF_JSON"
+else
+  sudo rm -f "$REF_JSON"; echo "เตือน: ไม่มี shortcuts.json อ้างอิงให้เก็บ (ไม่มีอินเทอร์เน็ต/ไม่มีไฟล์) — ตอนออฟไลน์จะเทียบกับโครงสร้างมาตรฐานในสคริปต์แทน"
+fi
+rm -f "$json_tmp"
 sudo chattr +i "$REF_SH" "$REF_SUM" 2>/dev/null || true
+[[ -f "$REF_JSON" ]] && { sudo chattr +i "$REF_JSON" 2>/dev/null || true; }
 # $BIN = symlink ไปต้นฉบับของ root (chattr +i): ผู้ใช้/มัลแวร์ระดับผู้ใช้แก้ไฟล์ที่ service รันไม่ได้ (ถ้าจะแก้สคริปต์ ให้แก้ต้นฉบับของคุณแล้วรันตัวติดตั้งใหม่)
 rm -f "$BIN"; ln -s "$REF_SH" "$BIN"
 [[ "$(sha256sum "$BIN" | awk '{print $1}')" == "$REF_HASH" ]] || { echo "ผิดพลาด: สคริปต์ที่ติดตั้งไม่ตรงกับต้นฉบับที่เก็บ — ยกเลิก"; exit 1; }

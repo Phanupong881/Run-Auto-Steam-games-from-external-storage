@@ -1,0 +1,13 @@
+{
+  "_comment": "shortcut ที่สคริปต์สร้างให้ใน Steam Library (เกมนอก Steam / .exe ผ่าน Proton) — ไฟล์นี้อยู่บน USB/SSD ข้างสำเนา steam-usb-launch.sh จึงย้ายไปกับ SSD ตัวนั้น; key ใน shortcuts = เลขโฟลเดอร์ compatdata/<ID>. แก้ Target / Start in ได้ตามสบาย แล้วเสียบ SSD ใหม่ (หรือรัน steam-usb-launch.sh ตอน SSD เสียบอยู่) Steam จะถูกรีสตาร์ท 1 ครั้งเพื่ออัปเดตให้. Name: ชื่อที่โชว์ใน Library (ใช้ตอนสร้างครั้งแรก เปลี่ยนทีหลังในหน้า Steam ได้ ไม่ถูกทับ). Target: path เต็มของ .exe หรือเขียนสั้น ๆ เทียบจาก drive_c เช่น Program Files/GameDir/Launcher.exe (รับ path แบบ Windows ที่ขึ้นต้น C:/ ด้วย) ต้องอยู่ใน prefix ของ ID นี้ หรือบน SSD ตัวเดียวกัน. Start in: โฟลเดอร์เริ่มต้นของเกม (ว่าง = โฟลเดอร์ของ .exe). Launch options: ว่าง = ไม่แตะค่าที่ตั้งใน Steam. Proton: ว่าง = proton_experimental (เช่น proton_9, GE-Proton9-20) ใช้ตอนสร้าง ไม่ทับค่าที่เลือกไว้ใน Steam แล้ว. Disabled: true = ไม่สร้าง/ไม่อัปเดต shortcut ของ ID นี้.",
+  "shortcuts": {
+    "Example": {
+      "Name": "Example",
+      "Target": "/home/deck/.local/share/Steam/steamapps/compatdata/Example/pfx/drive_c/Program Files/Games/Games.exe",
+      "Start in": "/home/deck/.local/share/Steam/steamapps/compatdata/Example/pfx/drive_c/Program Files/Games",
+      "Launch options": "",
+      "Proton": "",
+      "Disabled": false
+    }
+  }
+}
