@@ -1,10 +1,10 @@
 {
-  "_comment": "shortcut ที่สคริปต์สร้างให้ใน Steam Library (เกมนอก Steam / .exe ผ่าน Proton) — ไฟล์นี้อยู่บน USB/SSD ข้างสำเนา steam-usb-launch.sh จึงย้ายไปกับ SSD ตัวนั้น; key ใน shortcuts = เลขโฟลเดอร์ compatdata/<ID>. แก้ Target / Start in ได้ตามสบาย แล้วเสียบ SSD ใหม่ (หรือรัน steam-usb-launch.sh ตอน SSD เสียบอยู่) Steam จะถูกรีสตาร์ท 1 ครั้งเพื่ออัปเดตให้. Name: ชื่อที่โชว์ใน Library (ใช้ตอนสร้างครั้งแรก เปลี่ยนทีหลังในหน้า Steam ได้ ไม่ถูกทับ). Target: path เต็มของ .exe หรือเขียนสั้น ๆ เทียบจาก drive_c เช่น Program Files/GameDir/Launcher.exe (รับ path แบบ Windows ที่ขึ้นต้น C:/ ด้วย) ต้องอยู่ใน prefix ของ ID นี้ หรือบน SSD ตัวเดียวกัน. Start in: โฟลเดอร์เริ่มต้นของเกม (ว่าง = โฟลเดอร์ของ .exe). Launch options: ว่าง = ไม่แตะค่าที่ตั้งใน Steam. Proton: ว่าง = proton_experimental (เช่น proton_9, GE-Proton9-20) ใช้ตอนสร้าง ไม่ทับค่าที่เลือกไว้ใน Steam แล้ว. Disabled: true = ไม่สร้าง/ไม่อัปเดต shortcut ของ ID นี้.",
+  "_comment": "Shortcuts that the script creates in the Steam Library (non-Steam games / .exe via Proton) — this file lives on the USB/SSD next to the copy of steam-usb-launch.sh, so it moves with that SSD; keys in shortcuts = the compatdata/<ID> folder number. Edit Target / Start in freely, then plug the SSD in again (or run steam-usb-launch.sh while the SSD is plugged in) and Steam will be restarted once to update. Name: the name shown in the Library (used at first creation; it can be changed later in Steam and will not be overwritten). Target: the full path of the .exe, or a short path relative to drive_c, e.g. Program Files/GameDir/Launcher.exe (Windows-style paths starting with C:/ are also accepted); it must be an .exe and must be inside this ID's prefix (you can use ~ or $HOME instead of /home/<user> ; a path starting with another user/machine but of the form .../steamapps/compatdata/<ID>/... is converted to this machine's path automatically). Start in: the game's starting folder; it must match the .exe's folder (empty = the .exe's folder). Launch options: empty = leave the value set in Steam untouched. Proton: empty = proton_experimental (e.g. proton_9, GE-Proton9-20); used at creation, it does not overwrite a choice already made in Steam. Disabled: true = do not create/update the shortcut for this ID.",
   "shortcuts": {
     "Example": {
       "Name": "Example",
-      "Target": "/home/deck/.local/share/Steam/steamapps/compatdata/Example/pfx/drive_c/Program Files/Games/Games.exe",
-      "Start in": "/home/deck/.local/share/Steam/steamapps/compatdata/Example/pfx/drive_c/Program Files/Games",
+      "Target": "Program Files/Games/Games.exe",
+      "Start in": "Program Files/Games",
       "Launch options": "",
       "Proton": "",
       "Disabled": false

@@ -1,63 +1,68 @@
 #!/usr/bin/env bash
-# install-autorun.sh (เวอร์ชันเสริมความปลอดภัย + dynamic + รองรับทั้งเกม Steam และ non-Steam)
-# ใช้: ./install-autorun.sh                  ติดตั้ง (เสียบ USB เกมไว้ก่อน)
-#        - รองรับทั้งเกม Steam (appmanifest_<APPID>.acf) และเกมนอก Steam (compatdata/<ID> เช่น 2396002357)
-#        - ติดตั้ง, trust USB, เพิ่ม storage ใน Steam (ถ้ายังไม่มี), รันเกมทันที
-#        - เกม non-Steam: สร้าง symlink $HOME/.local/share/Steam/steamapps/compatdata/<ID> -> compatdata/<ID> บน SSD ให้เอง
-#          ถอด SSD/eject = ลบ symlink, เสียบใหม่ = สร้างใหม่ ; รันเกมผ่าน shortcut ใน Steam (steam://rungameid/<game id 64 บิต>)
-#          สร้าง shortcut + ตั้ง Proton ใน Steam Library ให้เอง (appid = เลขโฟลเดอร์ compatdata) ; Target (.exe) ตรวจเจอเองและแก้ได้ใน shortcuts.json บน USB/SSD (ข้างสำเนา steam-usb-launch.sh)
-#          SSD เกมใหม่ที่มี compatdata/<ID> = สร้าง shortcut ใหม่ให้เหมือนกัน (Steam รีสตาร์ท 1 ครั้งตอนเพิ่ม)
-#      ./install-autorun.sh --remove      ถอนทั้งหมดไม่เหลืออะไร: สคริปต์ กฎ udev service ตัวช่วย root กฎ sudo ไฟล์ตั้งค่า รายการ trust log
-#                                         ที่ปลอดภัย (ต้นฉบับ+hash) สำเนาสคริปต์บน USB ที่เสียบอยู่ storage ที่เพิ่มใน Steam และถอนโปรแกรมที่ตัวติดตั้งลงไว้
-#                                         ซึ่งไม่มีใครใช้แล้ว (เช่น hdparm lsof udisks2; ไม่ถอน python/โปรแกรมพื้นฐาน หรือตัวที่โปรแกรมอื่นยังต้องใช้)
-#      ./install-autorun.sh --remove --yes   เหมือนกัน แต่ไม่ถามยืนยัน
-# เสียบแล้วเล่นทันที: ตอนติดตั้งจะเก็บสำเนาต้นฉบับ steam-usb-launch.sh + sha256 ไว้ในที่ปลอดภัย (/usr/local/lib/steam-usb-launch ของ root)
-#   และวางสำเนาลง USB เกมนี้ด้วย — เกมถัดไป: USB ที่มีเกม/สำเนาที่ "เหมือนต้นฉบับทุกไบต์" จะถูก trust เอง ไม่ถาม ไม่แจ้งเตือน
-#   สร้างสำเนาลง USB เกมใหม่:  ~/.local/bin/steam-usb-launch.sh --provision   (หรือคัดลอกไฟล์ต้นฉบับไปไว้ที่รากของ USB เอง)
-# รองรับ Game Mode (gamescope-session) บน CachyOS: ติดตั้ง/trust ได้ทั้ง Desktop Mode และ Game Mode (ลำดับเหมือนกัน: ปิด Steam ให้ดับสนิท -> เพิ่ม storage -> เปิดใหม่ -> รันเกม) แล้วต่อไปเสียบ USB ใน Game Mode เกมจะรันเอง
-#   (รวมกรณีเปิดเครื่องเข้า Game Mode โดยเสียบ USB ค้างไว้ — มี service ตอนล็อกอินเสริมให้)
-#   USB/SSD เกมถัดไป (สำเนาตรงต้นฉบับ): trust เอง และเพิ่ม storage เข้า Steam ให้เองทั้ง Desktop Mode และ Game Mode
-#   (Game Mode: Steam จะรีสตาร์ท 1 ครั้ง หน้าจอ Game Mode เริ่มใหม่ แล้วเกมรันเอง; ถ้ามีเกมอื่นกำลังรันอยู่จะไม่ปิด Steam)
-# รองรับสื่อภายนอก: USB flash, USB-SATA, M.2 to USB, SD card
-# พัก (standby): ปิดเกมแล้วพักทันที (หรือเสียบค้างไม่ได้เล่น) -> sync + สั่ง SSD standby โดยไม่ unmount ดึงออกได้โดยไม่ต้อง eject;
-#   เกมรันอีกครั้ง/มีการใช้งาน = ตื่นเอง   (ตัวติดตั้งลงโปรแกรมที่จำเป็นที่ขาดอยู่ เช่น hdparm udisks2 python lsof ให้ และวางตัวช่วย root + กฎ sudo เฉพาะตัวช่วยนี้)
-#   ดิสก์ที่สั่งพัก/ปลุกคือดิสก์ที่เก็บเกมจริง (ตรวจจาก mount ของ library ตอนรัน ไม่ผูกชื่อ /dev/sdX และไม่ผูกช่อง USB)
-#   ใช้: ./install-autorun.sh --yes   ติดตั้งโปรแกรมที่ขาดโดยไม่ถามซ้ำ
-#   ถอดแบบเต็ม (eject) เมื่อต้องการ:  ~/.local/bin/steam-usb-launch.sh --eject
-# ตรวจไฟล์กับ GitHub: ก่อนติดตั้งอะไรทั้งสิ้น ตัวติดตั้งจะดึง install-autorun.sh และ steam-usb-launch.sh จาก
-#   https://github.com/Phanupong881/Run-Auto-Steam-games-from-external-storage (branch main) มาเทียบ sha256 กับไฟล์ที่รันอยู่
-#   - ไม่ตรง = ยกเลิกทันที (ไฟล์ที่ติดตั้งจะกลายเป็นต้นฉบับของ root ที่ trust ทั้งระบบ จึงต้องแน่ใจว่าเป็นตัวเดียวกับบน GitHub)
-#   - ต่อ GitHub ไม่ได้ = เตือน แล้วถามว่าจะไปต่อไหม (--yes = ไปต่อพร้อมคำเตือน)
-#   - แก้ไฟล์เอง/ใช้ fork: push ขึ้น GitHub ก่อน หรือใช้ --skip-github-check (หรือ env GH_REPO=user/repo GH_REF=branch)
-# ตรวจตอนรันเกม (steam-usb-launch.sh): ออนไลน์ = เทียบกับ GitHub ; ออฟไลน์ = ใช้ไฟล์ที่ตัวติดตั้งดาวน์โหลดเก็บไว้ในที่ปลอดภัย (reference.sh + reference-shortcuts.json)
-#   และตรวจโครงสร้าง shortcuts.json เทียบกับ shortcuts.json จาก GitHub (ดู: steam-usb-launch.sh --check)
-# ตรวจระบบ: ถ้าเป็น SteamOS จะรัน sudo steamos-readonly disable ก่อนติดตั้ง/ถอน และ steamos-readonly enable กลับเมื่อเสร็จงานที่ต้องเขียนระบบ
-#   (เปิดกลับเฉพาะกรณีที่ตัวติดตั้งเป็นคนปลดเอง; ถ้าสคริปต์ล้มเหลว/ถูกขัดจังหวะ ก็เปิดกลับให้เสมอ)
-# ต้องวาง steam-usb-launch.sh ไว้โฟลเดอร์เดียวกัน และรันด้วยผู้ใช้ปกติ (ไม่ใช่ root)
-# ทุก path อิงจากผู้ใช้ Linux ที่รันสคริปต์ ($HOME) ไม่มีชื่อผู้ใช้ฝังในไฟล์
+# install-autorun.sh (hardened version + dynamic + supports both Steam games and non-Steam games)
+# Usage: ./install-autorun.sh                  install (plug in the game USB first)
+#        - Supports both Steam games (appmanifest_<APPID>.acf) and non-Steam games (compatdata/<ID>, e.g. 2396002357)
+#        - Installs, trusts the USB, adds the storage to Steam (if not already added), and launches the game immediately
+#        - Non-Steam games: automatically creates the symlink $HOME/.local/share/Steam/steamapps/compatdata/<ID> -> compatdata/<ID> on the SSD
+#          Unplug SSD/eject = remove the symlink, plug in again = recreate it ; the game is launched through a shortcut in Steam (steam://rungameid/<64-bit game id>)
+#          Automatically creates the shortcut + sets Proton in the Steam Library (appid = compatdata folder number) ; the Target (.exe) is auto-detected and can be edited in shortcuts.json on the USB/SSD (next to the copy of steam-usb-launch.sh)
+#          A new game SSD that has compatdata/<ID> = a new shortcut is created for it the same way (Steam restarts once when it is added)
+#      ./install-autorun.sh --remove      Remove everything, leaving nothing behind: script, udev rule, service, root helper, sudo rule, config files, trust list, log,
+#                                         the secure store (original + hash), copies of the script on currently plugged-in USBs, storages added to Steam, and the programs
+#                                         the installer installed that nothing else uses any more (e.g. hdparm lsof udisks2; python/base programs, or anything other software still needs, are not removed)
+#      ./install-autorun.sh --remove --yes   Same as above, but without asking for confirmation
+# Plug in and play immediately: during installation a copy of the original steam-usb-launch.sh + sha256 is stored in a secure location (/usr/local/lib/steam-usb-launch, owned by root)
+#   and a copy is also placed on this game USB — for the next game: a USB whose game/copy is "byte-for-byte identical to the original" is trusted automatically, with no prompt and no notification
+#   Create a copy on a new game USB:  ~/.local/bin/steam-usb-launch.sh --provision   (or copy the original file to the root of the USB yourself)
+# Supports Game Mode (gamescope-session) on CachyOS: installing/trusting works in both Desktop Mode and Game Mode (same order: fully shut down Steam -> add storage -> reopen -> launch the game), and from then on, plugging in a USB in Game Mode launches the game automatically
+#   (including when the machine boots into Game Mode with the USB left plugged in — an extra login-time service is provided for this)
+#   For the next game USB/SSD (copy identical to the original): it is trusted automatically and its storage is added to Steam automatically, in both Desktop Mode and Game Mode
+#   (Game Mode: Steam restarts once, the Game Mode screen restarts, then the game launches automatically; if another game is currently running, Steam is not shut down)
+# Supported external media: USB flash, USB-SATA, M.2 to USB, SD card
+# Standby: after the game is closed it goes to standby immediately (or when plugged in but not played) -> sync + put the SSD into standby without unmounting, so it can be pulled out without ejecting;
+#   when the game runs again/there is activity = it wakes by itself   (the installer installs missing required programs such as hdparm udisks2 python lsof, and places the root helper + a sudo rule for this helper only)
+#   The disk that is put into standby/woken is the disk that actually holds the game (detected from the library mount at run time, not tied to the /dev/sdX name or to a USB port)
+#   Usage: ./install-autorun.sh --yes   install missing programs without asking again
+#   Full eject when needed:  ~/.local/bin/steam-usb-launch.sh --eject
+# Verifying files against GitHub: before installing anything, the installer fetches install-autorun.sh and steam-usb-launch.sh from
+#   https://github.com/Phanupong881/Run-Auto-Steam-games-from-external-storage (branch main) and compares their sha256 with the files being run
+#   - Mismatch = abort immediately (the installed file becomes the root-owned original that the whole system trusts, so it must be certain it is identical to the one on GitHub)
+#   - Cannot reach GitHub = warn, then ask whether to continue (--yes = continue with the warning)
+#   - If you edited the files yourself/use a fork: push to GitHub first, or use --skip-github-check (or env GH_REPO=user/repo GH_REF=branch)
+# Verification when running a game (steam-usb-launch.sh): online = compare with GitHub ; offline = use the files the installer downloaded and stored in the secure location (reference.sh + reference-shortcuts.json)
+#   and also check the structure of shortcuts.json against the shortcuts.json from GitHub (see: steam-usb-launch.sh --check)
+# System check: on SteamOS it runs sudo steamos-readonly disable before install/remove, and steamos-readonly enable again when the work that writes to the system is done
+#   (it is re-enabled only if the installer was the one that disabled it; if the script fails/is interrupted, it is always re-enabled)
+# steam-usb-launch.sh must be placed in the same folder, and the script must be run as a normal user (not root)
+# Every path is based on the Linux user running the script ($HOME / id -un); no user name (e.g. deck) is hard-coded in the file — works with any user name
 
 set -eu
-[[ $EUID -ne 0 ]] || { echo "อย่ารันด้วย root/sudo — สคริปต์จะเรียก sudo เองเฉพาะส่วนที่จำเป็น"; exit 1; }
+[[ $EUID -ne 0 ]] || { echo "Do not run as root/sudo — the script calls sudo itself, only for the parts that need it"; exit 1; }
+# Any user: if $HOME is not set/has no folder (e.g. run through a service/cron), get the home directory from the system using the current user name
+if [[ -z "${HOME:-}" || ! -d "${HOME:-}" ]]; then
+  HOME="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6)"; export HOME
+  [[ -n "$HOME" && -d "$HOME" ]] || { echo "Cannot find the home directory of user $(id -un)"; exit 1; }
+fi
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SELF_PATH="$(readlink -f "$0" 2>/dev/null || echo "$HERE/$(basename "$0")")"   # ต้องหาก่อน cd (ถ้า $0 เป็น path แบบ ./ จะหาไม่เจอหลัง cd)
-cd "$HOME"   # ไม่ให้โปรเซสที่ตัวติดตั้งสร้าง ค้าง cwd อยู่ในสื่อภายนอก (กัน eject ไม่ได้)
+SELF_PATH="$(readlink -f "$0" 2>/dev/null || echo "$HERE/$(basename "$0")")"   # must be resolved before cd (if $0 is a ./-style path it cannot be found after cd)
+cd "$HOME"   # keep processes created by the installer from holding their cwd on external media (which would prevent ejecting)
 BIN="$HOME/.local/bin/steam-usb-launch.sh"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT="$UNIT_DIR/steam-usb-launch.service"
 BOOT_UNIT="$UNIT_DIR/steam-usb-launch-boot.service"
 RULE="/etc/udev/rules.d/99-steam-usb-launch.rules"
-HELPER="/usr/local/libexec/steam-usb-power"            # ตัวช่วย root: standby/wake เฉพาะอุปกรณ์ภายนอก
-SUDOERS="/etc/sudoers.d/steam-usb-launch"             # อนุญาตผู้ใช้นี้เรียกเฉพาะตัวช่วยนี้โดยไม่ถามรหัส
-FS_MATCH="${FS_MATCH:-ext4|btrfs|xfs|f2fs}"   # ต้องสอดคล้องกับ ALLOWED_FS ในสคริปต์หลัก
+HELPER="/usr/local/libexec/steam-usb-power"            # root helper: standby/wake for external devices only
+SUDOERS="/etc/sudoers.d/steam-usb-launch"             # lets this user call only this helper without a password
+FS_MATCH="${FS_MATCH:-ext4|btrfs|xfs|f2fs}"   # must be consistent with ALLOWED_FS in the main script
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/steam-usb-launch"
 LOGDIR_MAIN="${XDG_STATE_HOME:-$HOME/.local/state}/steam-usb-launch"
-SAFE_DIR="/usr/local/lib/steam-usb-launch"            # ที่ปลอดภัย (ของ root): สำเนาต้นฉบับ + sha256 + รายการแพ็กเกจที่ตัวติดตั้งลงไว้
+SAFE_DIR="/usr/local/lib/steam-usb-launch"            # secure location (root-owned): copy of the original + sha256 + list of packages installed by the installer
 REF_SH="$SAFE_DIR/reference.sh"
 REF_SUM="$SAFE_DIR/reference.sha256"
-REF_JSON="$SAFE_DIR/reference-shortcuts.json"          # shortcuts.json ที่ดาวน์โหลดจาก GitHub ไว้เทียบโครงสร้างตอนออฟไลน์
+REF_JSON="$SAFE_DIR/reference-shortcuts.json"          # shortcuts.json downloaded from GitHub, used to compare the structure when offline
 PKG_MANIFEST="$SAFE_DIR/installed-pkgs"
-PKG_PROTECTED=" sudo util-linux coreutils procps procps-ng systemd udev systemd-udev gawk python python3 "   # โปรแกรมพื้นฐาน/อาจใช้อย่างอื่น: ไม่ถอนแม้ตัวติดตั้งเป็นคนลง
+PKG_PROTECTED=" sudo util-linux coreutils procps procps-ng systemd udev systemd-udev gawk python python3 "   # base programs/may be used by other things: never removed even if the installer installed them
 
 ASSUME_YES=0; SKIP_GH=0
 for _a in "$@"; do
@@ -73,7 +78,7 @@ elif command -v apt-get >/dev/null 2>&1; then PM=apt
 elif command -v dnf     >/dev/null 2>&1; then PM=dnf
 elif command -v zypper  >/dev/null 2>&1; then PM=zypper
 else PM=""; fi
-pkg_installed() {   # $1=ชื่อแพ็กเกจ -> 0 ถ้าติดตั้งอยู่
+pkg_installed() {   # $1=package name -> 0 if installed
   case "$PM" in
     pacman)     pacman -Qq "$1" >/dev/null 2>&1 ;;
     apt)        dpkg -s "$1" >/dev/null 2>&1 ;;
@@ -81,7 +86,7 @@ pkg_installed() {   # $1=ชื่อแพ็กเกจ -> 0 ถ้าติ�
     *)          return 1 ;;
   esac
 }
-pkg_removable() {   # $1=ชื่อแพ็กเกจ -> 0 ถ้าไม่มีแพ็กเกจอื่นที่ติดตั้งอยู่ต้องใช้ตัวนี้ (ถอนแล้วไม่พังอะไร)
+pkg_removable() {   # $1=package name -> 0 if no other installed package needs this one (removing it breaks nothing)
   case "$PM" in
     pacman)     [[ "$(LC_ALL=C pacman -Qi "$1" 2>/dev/null | sed -n 's/^Required By *: *//p')" == "None" ]] ;;
     apt)        [[ -z "$(LC_ALL=C apt-get -s remove "$1" 2>/dev/null | awk -v p="$1" '/^Remv/ && $2!=p {print $2}')" ]] ;;
@@ -89,7 +94,7 @@ pkg_removable() {   # $1=ชื่อแพ็กเกจ -> 0 ถ้าไม�
     *)          return 1 ;;
   esac
 }
-record_pkgs() {   # จดแพ็กเกจที่ "ตัวติดตั้งเป็นคนลงเอง" ไว้ในที่ปลอดภัย เพื่อถอนตอน --remove (ไม่แตะแพ็กเกจที่มีอยู่ก่อน)
+record_pkgs() {   # record the packages that "the installer itself installed" in the secure location, so they can be removed on --remove (packages that were already present are not touched)
   local p
   sudo install -d -m 755 -o root -g root "$SAFE_DIR" || return 0
   for p in "$@"; do
@@ -99,15 +104,15 @@ record_pkgs() {   # จดแพ็กเกจที่ "ตัวติดต�
   return 0
 }
 PLAN_RM=(); PLAN_KEEP=()
-plan_pkgs() {   # คัดแพ็กเกจที่ถอนได้: ติดตั้งอยู่ + ไม่ใช่โปรแกรมพื้นฐาน + ไม่มีแพ็กเกจอื่นต้องใช้
+plan_pkgs() {   # pick the removable packages: installed + not a base program + no other package needs it
   local p
   PLAN_RM=(); PLAN_KEEP=()
   [[ -r "$PKG_MANIFEST" && -n "$PM" ]] || return 0
   while read -r p; do
     [[ "$p" =~ ^[A-Za-z0-9._+-]+$ ]] || continue
     pkg_installed "$p" || continue
-    if [[ "$PKG_PROTECTED" == *" $p "* ]]; then PLAN_KEEP+=("$p (โปรแกรมพื้นฐาน อาจใช้งานอย่างอื่น)")
-    elif ! pkg_removable "$p"; then PLAN_KEEP+=("$p (ยังมีโปรแกรมอื่นต้องใช้)")
+    if [[ "$PKG_PROTECTED" == *" $p "* ]]; then PLAN_KEEP+=("$p (base program, may be used by other things)")
+    elif ! pkg_removable "$p"; then PLAN_KEEP+=("$p (still needed by other programs)")
     else PLAN_RM+=("$p"); fi
   done < "$PKG_MANIFEST"
   return 0
@@ -121,175 +126,175 @@ remove_unused_pkgs() {
       apt)    sudo apt-get remove -y "$p" ;;
       dnf)    sudo dnf remove -y "$p" ;;
       zypper) sudo zypper --non-interactive remove "$p" ;;
-    esac && echo "ถอนโปรแกรมที่ไม่ได้ใช้แล้ว: $p" || echo "ถอน $p ไม่สำเร็จ — ถอนเองได้ภายหลัง"
+    esac && echo "Removed program that is no longer used: $p" || echo "Failed to remove $p — you can remove it yourself later"
   done
-  for p in "${PLAN_KEEP[@]:-}"; do [[ -n "$p" ]] && echo "ไม่ถอน: $p"; done
+  for p in "${PLAN_KEEP[@]:-}"; do [[ -n "$p" ]] && echo "Not removing: $p"; done
   return 0
 }
-unregister_steam_inst() {   # ตัวถอน link compatdata / storage / shortcut + Proton mapping ใน Steam ย้ายไปอยู่ใน steam-usb-launch.sh แล้ว (--unregister-steam)
+unregister_steam_inst() {   # the remover for the compatdata links / storage / shortcuts + Proton mapping in Steam has moved into steam-usb-launch.sh (--unregister-steam)
   if [[ -x "$BIN" ]] && grep -q -- '--unregister-steam' "$BIN" 2>/dev/null; then
-    "$BIN" --unregister-steam || echo "ถอน storage/shortcut ใน Steam ไม่สำเร็จ — ลบเองที่ Steam > Settings > Storage และใน Library"
+    "$BIN" --unregister-steam || echo "Failed to remove storage/shortcuts from Steam — remove them yourself at Steam > Settings > Storage and in the Library"
   elif [[ -s "$CONF_DIR/added_libraries" || -s "$CONF_DIR/created_shortcuts" || -s "$CONF_DIR/compat_links" ]]; then
-    echo "สคริปต์ที่ติดตั้งไว้เป็นเวอร์ชันเก่า (ไม่มี --unregister-steam) — ข้ามการถอน storage/shortcut/link ใน Steam: ลบเองใน Steam"
+    echo "The installed script is an old version (no --unregister-steam) — skipping removal of storage/shortcuts/links in Steam: remove them yourself in Steam"
   fi
   return 0
 }
 
-# ---------- ตรวจระบบ: SteamOS (root filesystem เป็น read-only ต้องปลดล็อกก่อนเขียน /usr /etc) ----------
+# ---------- System check: SteamOS (root filesystem is read-only; must be unlocked before writing to /usr /etc) ----------
 OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
-OS_NAME="ไม่ทราบ"; IS_STEAMOS=0; STEAMOS_RO_DISABLED=0
+OS_NAME="unknown"; IS_STEAMOS=0; STEAMOS_RO_DISABLED=0
 detect_os() {
   local id="" idlike="" pretty="" sep=$'\x1f'
   if [[ -r "$OS_RELEASE_FILE" ]]; then
     IFS="$sep" read -r id idlike pretty < <( . "$OS_RELEASE_FILE" >/dev/null 2>&1; printf '%s\x1f%s\x1f%s\n' "${ID:-}" "${ID_LIKE:-}" "${PRETTY_NAME:-}" ) || true
   fi
-  OS_NAME="${pretty:-${id:-ไม่ทราบ}}"
+  OS_NAME="${pretty:-${id:-unknown}}"
   IS_STEAMOS=0
   case " ${id,,} ${idlike,,} " in
     *" steamos "*)
       if command -v steamos-readonly >/dev/null 2>&1; then IS_STEAMOS=1
-      else echo "เตือน: ระบบเป็น SteamOS แต่ไม่พบคำสั่ง steamos-readonly — ข้ามการปลดล็อก read-only"; fi ;;
+      else echo "Warning: the system is SteamOS but the steamos-readonly command was not found — skipping the read-only unlock"; fi ;;
   esac
   return 0
 }
-steamos_unlock() {   # SteamOS: sudo steamos-readonly disable ก่อนเขียนระบบ (ถ้าปลดอยู่แล้วก่อนหน้านี้ = ไม่ใช่ของเรา ไม่เปิดกลับให้)
+steamos_unlock() {   # SteamOS: sudo steamos-readonly disable before writing to the system (if it was already unlocked beforehand = not ours, do not re-enable it)
   [[ $IS_STEAMOS -eq 1 && $STEAMOS_RO_DISABLED -eq 0 ]] || return 0
   local st
   st="$(sudo steamos-readonly status 2>/dev/null | head -n1 | tr -d '[:space:]')"
   if [[ "$st" == disabled ]]; then
-    echo "SteamOS: read-only ถูกปลดไว้อยู่แล้ว — จะไม่เปิดกลับให้ (ไม่ใช่ตัวติดตั้งที่ปลด)"
+    echo "SteamOS: read-only was already disabled — it will not be re-enabled (it was not the installer that disabled it)"
     return 0
   fi
-  echo "ตรวจพบ SteamOS ($OS_NAME) — รัน: sudo steamos-readonly disable"
-  sudo steamos-readonly disable || { echo "ปลดล็อก read-only ไม่สำเร็จ — ยกเลิก (ตั้งรหัสผ่านผู้ใช้ด้วย passwd ก่อนถ้ายังไม่เคยตั้ง)"; exit 1; }
+  echo "SteamOS detected ($OS_NAME) — running: sudo steamos-readonly disable"
+  sudo steamos-readonly disable || { echo "Failed to disable read-only — aborting (set a user password with passwd first if you have never set one)"; exit 1; }
   STEAMOS_RO_DISABLED=1
   return 0
 }
-steamos_lock() {   # เปิด read-only กลับ (เรียกได้หลายครั้ง ทำงานเฉพาะเมื่อเราเป็นคนปลด)
+steamos_lock() {   # re-enable read-only (can be called multiple times, only acts if we were the one that disabled it)
   [[ $STEAMOS_RO_DISABLED -eq 1 ]] || return 0
   if sudo steamos-readonly enable; then
     STEAMOS_RO_DISABLED=0
-    echo "SteamOS: เปิด read-only กลับแล้ว (steamos-readonly enable)"
+    echo "SteamOS: read-only re-enabled (steamos-readonly enable)"
   else
-    echo "เตือน: เปิด read-only กลับไม่สำเร็จ — รันเอง: sudo steamos-readonly enable"
+    echo "Warning: failed to re-enable read-only — run it yourself: sudo steamos-readonly enable"
   fi
   return 0
 }
-trap steamos_lock EXIT                 # ไม่ว่าจะจบปกติ ล้มเหลว (exit 1) หรือถูกขัดจังหวะ ก็เปิดกลับให้
+trap steamos_lock EXIT                 # whether it ends normally, fails (exit 1) or is interrupted, read-only is re-enabled
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 detect_os
 
-# ---------- ตรวจไฟล์เทียบกับ GitHub ----------
+# ---------- Verify files against GitHub ----------
 GH_REPO="${GH_REPO:-Phanupong881/Run-Auto-Steam-games-from-external-storage}"
 GH_REF="${GH_REF:-main}"
-gh_fetch() {   # $1=ชื่อไฟล์ใน repo  $2=ไฟล์ปลายทาง
+gh_fetch() {   # $1=file name in the repo  $2=destination file
   local url="https://raw.githubusercontent.com/$GH_REPO/$GH_REF/$1?nocache=$(date +%s)"
   if   command -v curl >/dev/null 2>&1; then curl -fsL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 40 -o "$2" "$url"
   elif command -v wget >/dev/null 2>&1; then wget -q --https-only --timeout=15 -O "$2" "$url"
   else return 127; fi
 }
-github_verify() {   # 0 = ผ่าน/ผู้ใช้ยอมไปต่อ ; 1 = ไฟล์ไม่ตรงกับ GitHub
+github_verify() {   # 0 = passed/user chose to continue ; 1 = files do not match GitHub
   local pair f src tmp want got ok=0 bad=0 unreach=0 ans
   local -a pairs=("install-autorun.sh|$SELF_PATH" "steam-usb-launch.sh|$HERE/steam-usb-launch.sh")
-  if [[ $SKIP_GH -eq 1 ]]; then echo "ข้ามการตรวจไฟล์กับ GitHub (--skip-github-check)"; return 0; fi
-  echo "ตรวจไฟล์เทียบกับ GitHub: $GH_REPO ($GH_REF)"
+  if [[ $SKIP_GH -eq 1 ]]; then echo "Skipping the file check against GitHub (--skip-github-check)"; return 0; fi
+  echo "Checking files against GitHub: $GH_REPO ($GH_REF)"
   tmp="$(mktemp)"
   for pair in "${pairs[@]}"; do
     f="${pair%%|*}"; src="${pair#*|}"
     if ! gh_fetch "$f" "$tmp" || [[ ! -s "$tmp" ]]; then
-      echo "  ? $f: ดึงจาก GitHub ไม่ได้ (ไม่มีอินเทอร์เน็ต/ไม่มีไฟล์นี้ใน repo)"; unreach=$((unreach+1)); continue
+      echo "  ? $f: could not fetch from GitHub (no internet/this file is not in the repo)"; unreach=$((unreach+1)); continue
     fi
     want="$(sha256sum < "$tmp" | awk '{print $1}')"; got="$(sha256sum < "$src" | awk '{print $1}')"
     if [[ "$want" == "$got" ]]; then
-      echo "  ✓ $f ตรงกับ GitHub (sha256 ${got:0:16}…)"; ok=$((ok+1))
+      echo "  ✓ $f matches GitHub (sha256 ${got:0:16}…)"; ok=$((ok+1))
     else
-      echo "  ✗ $f ไม่ตรงกับ GitHub  (เครื่องนี้ ${got:0:16}…  GitHub ${want:0:16}…)"; bad=$((bad+1))
+      echo "  ✗ $f does not match GitHub  (this machine ${got:0:16}…  GitHub ${want:0:16}…)"; bad=$((bad+1))
     fi
   done
   rm -f "$tmp"
   if [[ $bad -gt 0 ]]; then
-    echo "ไฟล์ไม่ตรงกับบน GitHub — อาจถูกแก้ไข ดาวน์โหลดไม่ครบ หรือเป็นคนละเวอร์ชัน จึงยกเลิกก่อนแตะระบบ"
-    echo "ถ้าแก้เองและตั้งใจ: push ไฟล์ที่แก้ขึ้น GitHub ก่อน หรือรันด้วย --skip-github-check"
+    echo "Files do not match the ones on GitHub — they may have been modified, incompletely downloaded, or be a different version, so aborting before touching the system"
+    echo "If you edited them on purpose: push the edited files to GitHub first, or run with --skip-github-check"
     return 1
   fi
   if [[ $unreach -gt 0 ]]; then
-    echo "เตือน: ตรวจกับ GitHub ไม่ครบ ($unreach ไฟล์) — ยืนยันความถูกต้องของไฟล์ไม่ได้"
-    if [[ $ASSUME_YES -eq 1 ]]; then echo "--yes: ไปต่อโดยไม่ได้ตรวจครบ"; return 0; fi
-    read -rp "ดำเนินการต่อโดยไม่ได้ตรวจกับ GitHub? [y/N] " ans
-    [[ "$ans" == [yY]* ]] || { echo "ยกเลิก"; return 1; }
+    echo "Warning: the check against GitHub is incomplete ($unreach file(s)) — the integrity of the files cannot be confirmed"
+    if [[ $ASSUME_YES -eq 1 ]]; then echo "--yes: continuing without a complete check"; return 0; fi
+    read -rp "Continue without checking against GitHub? [y/N] " ans
+    [[ "$ans" == [yY]* ]] || { echo "Cancelled"; return 1; }
     return 0
   fi
-  echo "ผ่านการตรวจ: ไฟล์ตรงกับ GitHub ทุกไฟล์"
+  echo "Check passed: all files match GitHub"
   return 0
 }
 
 if [[ "${1:-}" == "--remove" ]]; then
-  have sudo || { echo "ไม่พบ sudo — ต้องใช้ sudo ลบไฟล์ระบบ ติดตั้ง/ตั้งค่า sudo ก่อน"; exit 1; }
+  have sudo || { echo "sudo not found — sudo is required to remove system files; install/configure sudo first"; exit 1; }
   RUNTIME="${XDG_RUNTIME_DIR:-/tmp}"
   TARGETS=("$UNIT" "$BOOT_UNIT" "$BIN" "$RULE" "$HELPER" "$SUDOERS" "$SAFE_DIR" "$CONF_DIR" "$LOGDIR_MAIN" "$RUNTIME/steam-usb-launch.lock" "$RUNTIME/steam-usb-declined")
   plan_pkgs
-  echo "จะลบทั้งหมดนี้ (รวมรายการ USB ที่ trust, รายการเกมใน games.conf, log และต้นฉบับในที่ปลอดภัย):"
+  echo "The following will all be removed (including the trusted USB list, the game list in games.conf, logs, and the original in the secure location):"
   for t in "${TARGETS[@]}"; do [[ -e "$t" ]] && echo "  $t"; done
-  [[ -s "$CONF_DIR/provisioned" ]] && echo "  สำเนา steam-usb-launch.sh ที่สร้างไว้บน USB (เฉพาะ USB ที่เสียบอยู่ตอนนี้)"
-  [[ -s "$CONF_DIR/added_libraries" ]] && echo "  storage ของ USB ที่เพิ่มไว้ใน Steam (ถ้า Steam เปิดอยู่ใน Desktop Mode จะถูกปิดก่อนแก้)"
-  [[ -s "$CONF_DIR/created_shortcuts" ]] && echo "  shortcut + Proton mapping ที่สคริปต์สร้างไว้ใน Steam Library (ถ้า Steam เปิดอยู่จะถูกปิดก่อนแก้)"
-  [[ -s "$CONF_DIR/compat_links" ]] && echo "  symlink compatdata ของเกม non-Steam ใน Steam ที่สร้างไว้ (ลบเฉพาะ symlink ไม่แตะข้อมูลบน SSD)"
-  [[ ${#PLAN_RM[@]} -eq 0 ]] || echo "  โปรแกรมที่ตัวติดตั้งลงไว้และไม่มีใครใช้แล้ว (จะถอน): ${PLAN_RM[*]}"
-  [[ ${#PLAN_KEEP[@]} -eq 0 ]] || echo "  (ไม่ถอน: ${PLAN_KEEP[*]})"
-  [[ $IS_STEAMOS -eq 0 ]] || echo "  ระบบ: SteamOS — จะปลด read-only (sudo steamos-readonly disable) ระหว่างลบไฟล์ระบบ แล้วเปิดกลับเมื่อเสร็จ"
+  [[ -s "$CONF_DIR/provisioned" ]] && echo "  Copies of steam-usb-launch.sh created on USBs (only USBs currently plugged in)"
+  [[ -s "$CONF_DIR/added_libraries" ]] && echo "  USB storages added to Steam (if Steam is open in Desktop Mode it will be closed before editing)"
+  [[ -s "$CONF_DIR/created_shortcuts" ]] && echo "  Shortcuts + Proton mappings the script created in the Steam Library (if Steam is open it will be closed before editing)"
+  [[ -s "$CONF_DIR/compat_links" ]] && echo "  Compatdata symlinks of non-Steam games in Steam that were created (only the symlinks are removed; data on the SSD is not touched)"
+  [[ ${#PLAN_RM[@]} -eq 0 ]] || echo "  Programs the installer installed that nothing uses any more (will be removed): ${PLAN_RM[*]}"
+  [[ ${#PLAN_KEEP[@]} -eq 0 ]] || echo "  (Not removed: ${PLAN_KEEP[*]})"
+  [[ $IS_STEAMOS -eq 0 ]] || echo "  System: SteamOS — read-only will be disabled (sudo steamos-readonly disable) while system files are removed, then re-enabled when done"
   if [[ "${2:-}" != "--yes" ]]; then
-    read -rp "ยืนยันลบทั้งหมด? [y/N] " ans
-    [[ "$ans" == [yY]* ]] || { echo "ยกเลิก"; exit 1; }
+    read -rp "Confirm removing everything? [y/N] " ans
+    [[ "$ans" == [yY]* ]] || { echo "Cancelled"; exit 1; }
   fi
   systemctl --user stop steam-usb-launch.service 2>/dev/null || true
   systemctl --user disable steam-usb-launch.service 2>/dev/null || true
   systemctl --user stop steam-usb-launch-boot.service 2>/dev/null || true
   systemctl --user disable steam-usb-launch-boot.service 2>/dev/null || true
-  pkill -f 'steam-usb-launch.sh --watch' 2>/dev/null || true   # หยุด watcher ที่ค้างอยู่
-  # ลบสำเนาสคริปต์ที่เคยวางบน USB (ต้องทำก่อนลบสคริปต์หลักและไฟล์ตั้งค่า เพราะใช้รายการที่จดไว้)
+  pkill -f 'steam-usb-launch.sh --watch' 2>/dev/null || true   # stop any lingering watcher
+  # Remove the script copies that were placed on USBs (must be done before removing the main script and config files, because it uses the recorded list)
   if [[ -x "$BIN" ]] && grep -q -- '--unprovision' "$BIN" 2>/dev/null; then "$BIN" --unprovision || true; fi
   unregister_steam_inst
   rm -f "$UNIT" "$BOOT_UNIT" "$BIN" "$RUNTIME/steam-usb-launch.lock" "$RUNTIME/steam-usb-declined" "$RUNTIME"/steam-usb-watch-*.lock "$RUNTIME"/steam-usb-parked-*
   rm -rf "$CONF_DIR" "$LOGDIR_MAIN"
-  steamos_unlock   # SteamOS: ปลด read-only ก่อนลบไฟล์ระบบ/ถอนแพ็กเกจ
+  steamos_unlock   # SteamOS: disable read-only before removing system files/uninstalling packages
   sudo chattr -i "$REF_SH" "$REF_SUM" "$REF_JSON" 2>/dev/null || true
   sudo rm -rf "$SAFE_DIR"
   sudo rm -f "$RULE" "$HELPER" "$SUDOERS"
-  sudo rmdir "$(dirname "$HELPER")" 2>/dev/null || true   # ลบเฉพาะกรณีว่างเปล่า
+  sudo rmdir "$(dirname "$HELPER")" 2>/dev/null || true   # remove only if empty
   systemctl --user daemon-reload
   sudo udevadm control --reload
   remove_unused_pkgs
-  steamos_lock     # เสร็จงานที่ต้องเขียนระบบแล้ว: เปิด read-only กลับ
+  steamos_lock     # finished the work that writes to the system: re-enable read-only
   left=0
-  for t in "${TARGETS[@]}"; do [[ -e "$t" ]] && { echo "ยังเหลือ: $t"; left=1; }; done
-  if [[ $left -eq 0 ]]; then echo "ถอนการติดตั้งหมดแล้ว ไม่เหลือไฟล์ของระบบนี้"; fi
+  for t in "${TARGETS[@]}"; do [[ -e "$t" ]] && { echo "Still remaining: $t"; left=1; }; done
+  if [[ $left -eq 0 ]]; then echo "Fully uninstalled; no files from this system remain"; fi
   echo
-  echo "หมายเหตุ: ไม่ได้แตะต้องเกม/ไฟล์เกมบน USB (รวม shortcuts.json ที่อยู่บน USB), Steam เอง และไฟล์ต้นฉบับในโฟลเดอร์ที่คุณวางไว้"
+  echo "Note: game files on the USB were not touched (including shortcuts.json on the USB), nor were Steam itself and the original files in the folder where you placed them"
   exit 0
 fi
 
 if pgrep -f gamescope-session >/dev/null 2>&1; then
-  echo "ตอนนี้อยู่ใน Game Mode — ตัวติดตั้งทำงานเหมือน Desktop Mode: ถ้าต้องเพิ่ม storage ใหม่ Steam จะถูกปิดแล้ว session จะเริ่มใหม่ (หน้าจอ Game Mode รีสตาร์ท 1 ครั้ง) แล้วเกมจะรันเอง"
-  echo "ถ้ารันตัวติดตั้งจากเทอร์มินัลที่เปิดอยู่ใน Game Mode เอง เทอร์มินัลนั้นจะถูกปิดไปพร้อม Steam — แนะนำรันผ่าน SSH หรือใน Desktop Mode"
+  echo "Currently in Game Mode — the installer behaves like Desktop Mode: if a new storage needs to be added, Steam will be closed and the session will restart (the Game Mode screen restarts once), then the game will launch automatically"
+  echo "If you run the installer from a terminal opened inside Game Mode itself, that terminal will be closed together with Steam — it is recommended to run it over SSH or in Desktop Mode"
   if [[ $ASSUME_YES -ne 1 ]]; then
-    read -rp "ดำเนินการต่อใน Game Mode? [y/N] " ans
-    [[ "$ans" == [yY]* ]] || { echo "ยกเลิก"; exit 1; }
+    read -rp "Continue in Game Mode? [y/N] " ans
+    [[ "$ans" == [yY]* ]] || { echo "Cancelled"; exit 1; }
   fi
 fi
-[[ -f "$HERE/steam-usb-launch.sh" ]] || { echo "ไม่พบ steam-usb-launch.sh ข้าง ๆ ไฟล์นี้"; exit 1; }
-bash -n "$HERE/steam-usb-launch.sh" || { echo "สคริปต์หลักมี syntax error"; exit 1; }
-[[ -t 0 ]] || { echo "ต้องรันในเทอร์มินัล (ต้องถามยืนยัน USB)"; exit 1; }
+[[ -f "$HERE/steam-usb-launch.sh" ]] || { echo "steam-usb-launch.sh not found next to this file"; exit 1; }
+bash -n "$HERE/steam-usb-launch.sh" || { echo "The main script has a syntax error"; exit 1; }
+[[ -t 0 ]] || { echo "Must be run in a terminal (USB confirmation prompts are needed)"; exit 1; }
 
-github_verify || exit 1   # ตรวจไฟล์กับ GitHub ก่อนแตะระบบใด ๆ
+github_verify || exit 1   # verify the files against GitHub before touching anything on the system
 
-echo "ผู้ใช้: $(id -un)  (home: $HOME)"
-echo "ระบบ: $OS_NAME$([[ $IS_STEAMOS -eq 1 ]] && echo '  [SteamOS: จะปลด read-only ระหว่างติดตั้ง แล้วเปิดกลับเมื่อเสร็จ]')"
+echo "User: $(id -un)  (home: $HOME)"
+echo "System: $OS_NAME$([[ $IS_STEAMOS -eq 1 ]] && echo '  [SteamOS: read-only will be disabled during installation, then re-enabled when done]')"
 
-# 0) ติดตั้งโปรแกรมที่จำเป็น (เฉพาะที่ยังไม่มี) — sudo, hdparm สำหรับสั่ง SSD standby, udisks2 สำหรับ mount/unmount,
-#    python สำหรับเพิ่ม library ใน Steam, lsof ไว้บอกว่าโปรแกรมไหนถือสื่ออยู่, util-linux/procps/udev สำหรับคำสั่งพื้นฐาน
-have sudo || { echo "ไม่พบ sudo — ติดตั้งก่อนด้วยสิทธิ์ root (Arch/CachyOS: su -c 'pacman -S sudo' แล้วเพิ่มผู้ใช้ในกลุ่ม wheel) จากนั้นรันตัวติดตั้งใหม่"; exit 1; }
-steamos_unlock   # SteamOS: sudo steamos-readonly disable ก่อนติดตั้งแพ็กเกจ/เขียนไฟล์ระบบ (เปิดกลับหลังขั้น 3b)
-pkg_name() {   # $1=คำสั่งที่ขาด -> ชื่อแพ็กเกจของตัวจัดการแพ็กเกจที่ใช้อยู่
+# 0) Install required programs (only those that are missing) — sudo, hdparm to put the SSD into standby, udisks2 for mount/unmount,
+#    python to add libraries to Steam, lsof to tell which program is holding the media, util-linux/procps/udev for basic commands
+have sudo || { echo "sudo not found — install it first with root privileges (Arch/CachyOS: su -c 'pacman -S sudo' then add the user to the wheel group), then run the installer again"; exit 1; }
+steamos_unlock   # SteamOS: sudo steamos-readonly disable before installing packages/writing system files (re-enabled after step 3b)
+pkg_name() {   # $1=missing command -> package name for the package manager in use
   case "$1" in
     hdparm)   echo hdparm ;;
     udisksctl) echo udisks2 ;;
@@ -310,13 +315,13 @@ for c in hdparm udisksctl python3 lsof lsblk blockdev flock findmnt setsid pgrep
   p="$(pkg_name "$c")"; [[ -n "$p" && " ${MISSING_PKGS[*]:-} " != *" $p "* ]] && MISSING_PKGS+=("$p")
 done
 if [[ ${#MISSING_CMDS[@]} -eq 0 ]]; then
-  echo "โปรแกรมที่จำเป็นครบแล้ว"
+  echo "All required programs are present"
 elif [[ -z "$PM" ]]; then
-  echo "เตือน: ไม่รู้จักตัวจัดการแพ็กเกจของระบบนี้ — ติดตั้งเองให้ครบ: ${MISSING_CMDS[*]}"
+  echo "Warning: unknown package manager on this system — install these yourself: ${MISSING_CMDS[*]}"
 else
-  echo "ขาดโปรแกรม: ${MISSING_CMDS[*]}  ->  แพ็กเกจที่จะติดตั้ง ($PM): ${MISSING_PKGS[*]}"
-  PRE_INSTALLED=(); for p in "${MISSING_PKGS[@]}"; do if pkg_installed "$p"; then PRE_INSTALLED+=("$p"); fi; done   # มีอยู่ก่อนแล้ว = ไม่ใช่ของเรา ไม่ถอนตอน --remove
-  if [[ $ASSUME_YES -eq 1 ]]; then ans=y; else read -rp "ติดตั้งด้วย sudo ตอนนี้? [Y/n] " ans; fi
+  echo "Missing programs: ${MISSING_CMDS[*]}  ->  packages to install ($PM): ${MISSING_PKGS[*]}"
+  PRE_INSTALLED=(); for p in "${MISSING_PKGS[@]}"; do if pkg_installed "$p"; then PRE_INSTALLED+=("$p"); fi; done   # already present = not ours, not removed on --remove
+  if [[ $ASSUME_YES -eq 1 ]]; then ans=y; else read -rp "Install with sudo now? [Y/n] " ans; fi
   if [[ "$ans" != [nN]* ]]; then
     install_pkgs() {
       case "$PM" in
@@ -328,28 +333,28 @@ else
     }
     inst_rc=0
     install_pkgs || inst_rc=$?
-    if [[ $inst_rc -ne 0 && "$PM" == pacman && $IS_STEAMOS -eq 1 ]]; then   # SteamOS: keyring ของ pacman มักยังไม่ได้เตรียม
-      echo "SteamOS: เตรียม keyring ของ pacman แล้วลองติดตั้งอีกครั้ง"
+    if [[ $inst_rc -ne 0 && "$PM" == pacman && $IS_STEAMOS -eq 1 ]]; then   # SteamOS: the pacman keyring is often not prepared yet
+      echo "SteamOS: preparing the pacman keyring, then trying the installation again"
       { sudo pacman-key --init && sudo pacman-key --populate archlinux holo && install_pkgs; } && inst_rc=0
     fi
-    [[ $inst_rc -eq 0 ]] || echo "เตือน: ติดตั้งแพ็กเกจไม่สำเร็จ (Arch/CachyOS ลอง: sudo pacman -Syu แล้วรันตัวติดตั้งใหม่; SteamOS ตัวติดตั้งปลด read-only ให้แล้ว — ตรวจอินเทอร์เน็ตแล้วรันใหม่)"
-    # จดแพ็กเกจที่ตัวติดตั้งลงเอง (เฉพาะที่เพิ่งติดตั้งสำเร็จ) ไว้ในที่ปลอดภัย — ตอน --remove จะถอนเฉพาะตัวพวกนี้ที่ไม่มีใครใช้แล้ว
+    [[ $inst_rc -eq 0 ]] || echo "Warning: package installation failed (Arch/CachyOS try: sudo pacman -Syu then run the installer again; SteamOS: the installer already disabled read-only — check the internet connection and run again)"
+    # Record the packages the installer installed itself (only those just installed successfully) in the secure location — on --remove only these will be removed, and only if nothing else uses them
     NEW_PKGS=()
     for p in "${MISSING_PKGS[@]}"; do
       pkg_installed "$p" || continue
       [[ " ${PRE_INSTALLED[*]:-} " == *" $p "* ]] || NEW_PKGS+=("$p")
     done
     [[ ${#NEW_PKGS[@]} -eq 0 ]] || record_pkgs "${NEW_PKGS[@]}"
-    for c in "${MISSING_CMDS[@]}"; do have "$c" || echo "ยังไม่มี: $c"; done
+    for c in "${MISSING_CMDS[@]}"; do have "$c" || echo "Still missing: $c"; done
   else
-    echo "ข้ามการติดตั้งแพ็กเกจ — ฟีเจอร์ที่ต้องใช้โปรแกรมเหล่านั้นอาจไม่ทำงาน (เช่นไม่มี hdparm = พักแบบ sync อย่างเดียว)"
+    echo "Skipping package installation — features that need those programs may not work (e.g. without hdparm = standby by sync only)"
   fi
 fi
-for c in python3 udisksctl lsblk; do have "$c" || { echo "จำเป็นต้องมี $c — ติดตั้งแล้วรันใหม่"; exit 1; }; done
+for c in python3 udisksctl lsblk; do have "$c" || { echo "$c is required — install it and run again"; exit 1; }; done
 echo
-echo "จะตรวจก่อนติดตั้งว่าพบเกม Steam หรือโฟลเดอร์ compatdata/<ตัวเลข> บน USB ที่เสียบอยู่"
+echo "Before installing, a check will look for a Steam game or a compatdata/<number> folder on the plugged-in USB"
 
-# ตรวจก่อนติดตั้งอะไรทั้งสิ้น (ยังไม่เรียก sudo, ยังไม่เขียน trust)
+# Check before installing anything (sudo is not called yet, no trust is written yet)
 CONF_DIR_PRE="${XDG_CONFIG_HOME:-$HOME/.config}/steam-usb-launch"
 conf_existed=0; [[ -e "$CONF_DIR_PRE" ]] && conf_existed=1
 PF_OUT="$(mktemp)"
@@ -357,21 +362,21 @@ if ! PREFLIGHT_OUT="$PF_OUT" bash "$HERE/steam-usb-launch.sh" --preflight; then
   rm -f "$PF_OUT"
   [[ $conf_existed -eq 1 ]] || rm -rf "$CONF_DIR_PRE"
   echo
-  echo "ยกเลิกการติดตั้ง: ไม่ได้ติดตั้งสคริปต์และไม่ได้ trust อะไรเลย (แพ็กเกจที่ลงไว้ในขั้นต้นยังอยู่ — ถอนทิ้งได้ด้วย: $0 --remove)"
+  echo "Installation cancelled: the script was not installed and nothing was trusted (packages installed in the earlier step remain — remove them with: $0 --remove)"
   exit 1
 fi
 IFS=$'\t' read -r PF_UUID PF_APPID PF_TITLE < "$PF_OUT" || true
 rm -f "$PF_OUT"
-[[ -n "${PF_UUID:-}" && -n "${PF_APPID:-}" ]] || { echo "ผลตรวจไม่สมบูรณ์ ยกเลิกการติดตั้ง"; exit 1; }
-echo "ผ่านการตรวจ: '$PF_TITLE' ID $PF_APPID  UUID $PF_UUID"
+[[ -n "${PF_UUID:-}" && -n "${PF_APPID:-}" ]] || { echo "The check result is incomplete; cancelling the installation"; exit 1; }
+echo "Check passed: '$PF_TITLE' ID $PF_APPID  UUID $PF_UUID"
 echo
 
-# 1) ติดตั้งสคริปต์ (เฉพาะเจ้าของแก้ไขได้)
+# 1) Install the script (only the owner can modify it)
 mkdir -p "$HOME/.local/bin" "$UNIT_DIR"
-# (ตัวสคริปต์จริงที่ service/udev รันคือต้นฉบับของ root ในที่ปลอดภัย — ขั้น 1b ด้านล่าง; $BIN จะเป็น symlink ไปที่นั้น)
+# (the script that the service/udev actually run is the root-owned original in the secure location — step 1b below; $BIN will be a symlink to it)
 
-# 1b) เก็บสำเนาต้นฉบับ + sha256 ไว้ในที่ปลอดภัย (ของ root, คนอื่นแก้ไม่ได้, ล็อกด้วย chattr +i ถ้า filesystem รองรับ)
-#     ใช้เทียบกับสำเนาบน USB เกมถัดไป: เหมือนต้นฉบับทุกไบต์ => trust เองและเล่นได้ทันที
+# 1b) Store a copy of the original + sha256 in the secure location (root-owned, nobody else can modify it, locked with chattr +i if the filesystem supports it)
+#     Used to compare against the copy on the next game USB: byte-for-byte identical to the original => trusted automatically and playable immediately
 sum_tmp="$(mktemp)"
 sudo install -d -m 755 -o root -g root "$SAFE_DIR"
 sudo chattr -i "$REF_SH" "$REF_SUM" "$REF_JSON" 2>/dev/null || true
@@ -380,43 +385,43 @@ REF_HASH="$(sha256sum "$REF_SH" | awk '{print $1}')"
 printf '%s\n' "$REF_HASH" > "$sum_tmp"
 sudo install -m 644 -o root -g root "$sum_tmp" "$REF_SUM"
 rm -f "$sum_tmp"
-# reference ของโครงสร้าง shortcuts.json: ดาวน์โหลดจาก GitHub (ไม่ใช้ไฟล์ในเครื่องที่ผู้ใช้อาจแก้/ใส่ค่าไว้) ; ต่อไม่ได้ = ใช้ shortcuts.json ข้างตัวติดตั้งถ้าโครงสร้างถูก
+# Reference for the shortcuts.json structure: download from GitHub (not the local file, which the user may have edited/filled with values) ; if it cannot be reached = use the shortcuts.json next to the installer if its structure is valid
 json_tmp="$(mktemp)"; json_src=""
 if [[ $SKIP_GH -eq 0 ]] && gh_fetch shortcuts.json "$json_tmp" && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and isinstance(d.get("shortcuts"),dict) else 1)' "$json_tmp" 2>/dev/null; then
   json_src="GitHub"
 elif [[ -f "$HERE/shortcuts.json" ]] && cp -f "$HERE/shortcuts.json" "$json_tmp" && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and isinstance(d.get("shortcuts"),dict) else 1)' "$json_tmp" 2>/dev/null; then
-  json_src="ไฟล์ในเครื่อง ($HERE/shortcuts.json)"
+  json_src="local file ($HERE/shortcuts.json)"
 fi
 if [[ -n "$json_src" ]]; then
-  sudo install -m 644 -o root -g root "$json_tmp" "$REF_JSON" && echo "เก็บ reference โครงสร้าง shortcuts.json แล้ว (จาก $json_src): $REF_JSON"
+  sudo install -m 644 -o root -g root "$json_tmp" "$REF_JSON" && echo "Stored the shortcuts.json structure reference (from $json_src): $REF_JSON"
 else
-  sudo rm -f "$REF_JSON"; echo "เตือน: ไม่มี shortcuts.json อ้างอิงให้เก็บ (ไม่มีอินเทอร์เน็ต/ไม่มีไฟล์) — ตอนออฟไลน์จะเทียบกับโครงสร้างมาตรฐานในสคริปต์แทน"
+  sudo rm -f "$REF_JSON"; echo "Warning: no reference shortcuts.json to store (no internet/no file) — when offline, the standard structure built into the script will be used for comparison instead"
 fi
 rm -f "$json_tmp"
 sudo chattr +i "$REF_SH" "$REF_SUM" 2>/dev/null || true
 [[ -f "$REF_JSON" ]] && { sudo chattr +i "$REF_JSON" 2>/dev/null || true; }
-# $BIN = symlink ไปต้นฉบับของ root (chattr +i): ผู้ใช้/มัลแวร์ระดับผู้ใช้แก้ไฟล์ที่ service รันไม่ได้ (ถ้าจะแก้สคริปต์ ให้แก้ต้นฉบับของคุณแล้วรันตัวติดตั้งใหม่)
+# $BIN = symlink to the root-owned original (chattr +i): users/user-level malware cannot modify the file that the service runs (to modify the script, edit your own original and run the installer again)
 rm -f "$BIN"; ln -s "$REF_SH" "$BIN"
-[[ "$(sha256sum "$BIN" | awk '{print $1}')" == "$REF_HASH" ]] || { echo "ผิดพลาด: สคริปต์ที่ติดตั้งไม่ตรงกับต้นฉบับที่เก็บ — ยกเลิก"; exit 1; }
-echo "เก็บต้นฉบับในที่ปลอดภัยแล้ว: $SAFE_DIR (sha256 $REF_HASH)"
+[[ "$(sha256sum "$BIN" | awk '{print $1}')" == "$REF_HASH" ]] || { echo "Error: the installed script does not match the stored original — aborting"; exit 1; }
+echo "Stored the original in the secure location: $SAFE_DIR (sha256 $REF_HASH)"
 
-# 2) systemd user service (%h = home ของผู้ใช้ที่รัน service)
+# 2) systemd user service (%h = home of the user running the service)
 cat > "$UNIT" <<'EOF'
 [Unit]
 Description=Launch Steam/compatdata game from trusted USB drive
 
 [Service]
 Type=oneshot
-# ไม่รอ sleep ตายตัว: สคริปต์ mount เองทันทีและลองซ้ำถ้า automounter ของเดสก์ท็อป mount พร้อมกัน
+# No fixed sleep wait: the script mounts by itself immediately and retries if the desktop automounter mounts at the same time
 ExecStart=%h/.local/bin/steam-usb-launch.sh
-# Game Mode: อาจต้องรอ Steam เปิดเสร็จ (สูงสุด ~3 นาที) และรอ Steam รีสตาร์ทตอนเพิ่ม storage ของ USB ใหม่
+# Game Mode: may need to wait for Steam to finish starting (up to ~3 minutes) and for Steam to restart when adding the storage of a new USB
 TimeoutStartSec=420
-# ไม่ฆ่า Steam/เกมที่ถูกสั่งรัน เมื่อสคริปต์จบ
+# Do not kill Steam/the launched game when the script ends
 KillMode=process
 EOF
 chmod 644 "$UNIT"
 
-# service ตอนล็อกอิน: เปิดเครื่องเข้า Game Mode โดยเสียบ USB ค้างไว้ (ไม่มี udev event ให้จับ) — Desktop Mode จบเงียบ ๆ ไม่ทำอะไร
+# Login-time service: boot into Game Mode with the USB left plugged in (there is no udev event to catch) — in Desktop Mode it ends quietly and does nothing
 cat > "$BOOT_UNIT" <<'EOF'
 [Unit]
 Description=Launch Steam/compatdata game from trusted USB at login (Game Mode only)
@@ -433,11 +438,11 @@ WantedBy=default.target
 EOF
 chmod 644 "$BOOT_UNIT"
 systemctl --user daemon-reload
-systemctl --user enable steam-usb-launch-boot.service >/dev/null 2>&1 || echo "เตือน: เปิดใช้ service ตอนล็อกอินไม่สำเร็จ (autorun ตอนบูตใน Game Mode จะไม่ทำงาน แต่เสียบ USB ทีหลังยังทำงาน)"
+systemctl --user enable steam-usb-launch-boot.service >/dev/null 2>&1 || echo "Warning: failed to enable the login-time service (autorun at boot in Game Mode will not work, but plugging in a USB later still works)"
 
-# 3) udev rule (ไฟล์เป็นของ root): เฉพาะอุปกรณ์ภายนอกที่มี filesystem ในรายการอนุญาต
-#    บรรทัด 1 = ต่อผ่าน USB (แฟลชไดรฟ์ / USB-SATA / M.2 to USB / เครื่องอ่านการ์ด USB)
-#    บรรทัด 2 = SD card ในช่องอ่านการ์ดของเครื่อง (mmc ชนิด SD; eMMC ภายในไม่ผ่าน)
+# 3) udev rule (file owned by root): only for external devices that have a filesystem in the allow-list
+#    Line 1 = connected through USB (flash drive / USB-SATA / M.2 to USB / USB card reader)
+#    Line 2 = SD card in the machine's built-in card reader slot (mmc of type SD; internal eMMC does not match)
 tmp="$(mktemp)"
 cat > "$tmp" <<EOF
 ACTION=="add", SUBSYSTEM=="block", SUBSYSTEMS=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_TYPE}=="$FS_MATCH", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}="steam-usb-launch.service"
@@ -447,21 +452,21 @@ sudo install -m 644 -o root -g root "$tmp" "$RULE"
 rm -f "$tmp"
 sudo udevadm control --reload
 
-# 3b) ตัวช่วย standby/wake (ทำงานเป็น root) + กฎ sudo เฉพาะตัวช่วยนี้
-#     ตัวช่วยตรวจเองว่าเป็นดิสก์ภายนอก (USB/SD) ทั้งก้อน ไม่แตะดิสก์ที่มี / /boot swap และรับแค่คำสั่ง standby|wake
-#     standby ใช้ hdparm -y (ATA STANDBY IMMEDIATE ผ่าน USB-SATA) ซึ่งอุปกรณ์ตื่นเองเมื่อมี I/O ไม่ส่ง STOP UNIT แบบ SCSI
-#     เพราะบางอุปกรณ์ไม่ตื่นเองและทำให้เกมอ่านไฟล์ไม่ได้
+# 3b) standby/wake helper (runs as root) + a sudo rule for this helper only
+#     The helper itself checks that the target is a whole external disk (USB/SD), never touches disks holding / /boot or swap, and only accepts the commands standby|wake
+#     standby uses hdparm -y (ATA STANDBY IMMEDIATE over USB-SATA), from which the device wakes by itself on I/O, rather than sending a SCSI STOP UNIT
+#     because some devices do not wake by themselves and then the game cannot read its files
 tmp="$(mktemp)"
 cat > "$tmp" <<'HELPER_EOF'
 #!/bin/bash
-# steam-usb-power: ติดตั้งโดย install-autorun.sh (เจ้าของ root) — เรียกผ่าน sudo -n จาก steam-usb-launch.sh
-#   steam-usb-power standby /dev/DISK   sync + flush แล้วสั่งอุปกรณ์ standby (ยัง mount อยู่)
-#   steam-usb-power wake    /dev/DISK   อ่านจริง 1 block เพื่อปลุกอุปกรณ์
+# steam-usb-power: installed by install-autorun.sh (root-owned) — called through sudo -n from steam-usb-launch.sh
+#   steam-usb-power standby /dev/DISK   sync + flush, then put the device into standby (still mounted)
+#   steam-usb-power wake    /dev/DISK   do a real 1-block read to wake the device
 set -u
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 act="${1:-}"; dev="${2:-}"
 [[ "$act" == standby || "$act" == wake ]] || { echo "usage: $0 standby|wake /dev/DISK" >&2; exit 2; }
-[[ "$dev" =~ ^/dev/(sd[a-z]{1,2}|mmcblk[0-9]{1,2}|nvme[0-9]{1,2}n[0-9]{1,2})$ ]] || { echo "ไม่ใช่ดิสก์ทั้งก้อนที่รองรับ" >&2; exit 2; }
+[[ "$dev" =~ ^/dev/(sd[a-z]{1,2}|mmcblk[0-9]{1,2}|nvme[0-9]{1,2}n[0-9]{1,2})$ ]] || { echo "Not a supported whole disk" >&2; exit 2; }
 [[ -b "$dev" && "$(readlink -f "$dev")" == "$dev" ]] || exit 2
 name="${dev##*/}"
 props="$(udevadm info -q property -n "$dev" 2>/dev/null)" || exit 2
@@ -469,8 +474,8 @@ ext=0
 grep -qx 'ID_BUS=usb' <<<"$props" && ext=1
 grep -Eq '^(DEVPATH|ID_PATH)=.*(/usb[0-9]+/|-usb-)' <<<"$props" && ext=1
 if grep -Eq '^DEVPATH=.*/mmc_host/' <<<"$props" && [[ "$(cat "/sys/block/$name/device/type" 2>/dev/null)" == "SD" ]]; then ext=1; fi
-[[ $ext -eq 1 ]] || { echo "ไม่ใช่อุปกรณ์ภายนอก" >&2; exit 3; }
-# ห้ามแตะดิสก์ที่เป็นระบบ (/, /boot*, swap)
+[[ $ext -eq 1 ]] || { echo "Not an external device" >&2; exit 3; }
+# Never touch system disks (/, /boot*, swap)
 if awk -v d="$dev" 'index($1,d)==1 && ($2=="/" || $2 ~ /^\/boot/) {f=1} END{exit !f}' /proc/mounts; then exit 3; fi
 if awk -v d="$dev" 'index($1,d)==1 {f=1} END{exit !f}' /proc/swaps 2>/dev/null; then exit 3; fi
 ok=0
@@ -485,53 +490,54 @@ fi
 HELPER_EOF
 sudo install -m 755 -o root -g root -D "$tmp" "$HELPER"
 cat > "$tmp" <<SUDOERS_EOF
-# steam-usb-launch: ให้ผู้ใช้ $(id -un) สั่ง standby/wake ดิสก์ภายนอกผ่านตัวช่วยตัวเดียว (ตัวช่วยตรวจอุปกรณ์เองอีกชั้น)
-$(id -un) ALL=(root) NOPASSWD: $HELPER standby /dev/*, $HELPER wake /dev/*
+# steam-usb-launch: lets user $(id -un) (uid $(id -u)) put external disks into standby/wake them through a single helper (the helper also checks the device itself as an extra layer)
+# The user is referenced by uid (#number), not by name, so it works with any user name (names containing dots/dashes/leading digits/domains) without sudoers misinterpreting them
+#$(id -u) ALL=(root) NOPASSWD: $HELPER standby /dev/*, $HELPER wake /dev/*
 SUDOERS_EOF
 if sudo visudo -cf "$tmp" >/dev/null 2>&1; then
   sudo install -m 440 -o root -g root "$tmp" "$SUDOERS"
 else
-  echo "เตือน: สร้างกฎ sudo ไม่สำเร็จ (visudo ไม่ผ่าน) — พักอัตโนมัติจะ sync อย่างเดียว ไม่สั่ง standby"
+  echo "Warning: failed to create the sudo rule (visudo check failed) — auto standby will only sync and will not issue a standby command"
 fi
 rm -f "$tmp"
-have hdparm || echo "เตือน: ยังไม่มี hdparm — พักแบบ sync อย่างเดียว (ติดตั้ง hdparm แล้วรันตัวติดตั้งใหม่เพื่อให้สั่ง SSD standby ได้)"
+have hdparm || echo "Warning: hdparm is not installed — standby by sync only (install hdparm and run the installer again to enable SSD standby)"
 
-# งานที่ต้องเขียนระบบเสร็จแล้ว (ขั้น 4-6 เขียนแค่ใน $HOME/USB): SteamOS เปิด read-only กลับก่อน
-# (ทำตรงนี้ ไม่รอท้ายสุด เพราะ Game Mode อาจรีสตาร์ท Steam/เทอร์มินัลระหว่างขั้น 6)
+# The work that writes to the system is finished (steps 4-6 only write under $HOME/USB): on SteamOS, re-enable read-only first
+# (done here rather than at the very end, because Game Mode may restart Steam/the terminal during step 6)
 steamos_lock
 
 echo
-echo "ติดตั้งเสร็จ  sha256 ของสคริปต์: $(sha256sum "$BIN" | cut -d' ' -f1)"
+echo "Installation finished  script sha256: $(sha256sum "$BIN" | cut -d' ' -f1)"
 echo
 
-# 4) โหมดเลือกเกมอัตโนมัติ: เลือกจาก Label=ID หรือ compatdata/<ตัวเลข> บน USB อัตโนมัติ
+# 4) Automatic game-selection mode: automatically choose from Label=ID or compatdata/<number> on the USB
 "$BIN" --default auto >/dev/null
 
-# 5) วางสำเนาต้นฉบับ (คัดจากที่ปลอดภัย) ลง USB เกมนี้ก่อน — ไว้ให้ตรวจเหมือนต้นฉบับ; เกมถัดไปทำแบบเดียวกันด้วย: $BIN --provision
-echo "== วางสำเนา steam-usb-launch.sh ลง USB เกมนี้ =="
-"$BIN" --provision "$PF_UUID" --yes || echo "เตือน: วางสำเนาลง USB ไม่สำเร็จ — ลองใหม่: $BIN --provision"
+# 5) Place a copy of the original (taken from the secure location) on this game USB first — so it can be verified as identical to the original; the next games do the same with: $BIN --provision
+echo "== Placing a copy of steam-usb-launch.sh on this game USB =="
+"$BIN" --provision "$PF_UUID" --yes || echo "Warning: failed to place the copy on the USB — try again: $BIN --provision"
 echo
 
-# 6) trust USB ที่ผ่านการตรวจ + เพิ่ม storage ของ USB ใน Steam (ถ้ายังไม่มี) + รันเกมทันที ไม่ต้องถอด/เสียบใหม่
-echo "== trust USB, เพิ่ม storage ใน Steam และรันเกมทันที =="
-echo "(ถ้าต้องเพิ่ม storage ใหม่ Steam จะถูกปิดจนดับสนิทแล้วเปิดใหม่ รอให้โหลด storage ใหม่เสร็จ แล้วจึงรันเกม)"
+# 6) Trust the verified USB + add the USB's storage to Steam (if not already added) + launch the game immediately, no need to unplug/replug
+echo "== Trusting the USB, adding the storage to Steam and launching the game immediately =="
+echo "(If a new storage must be added, Steam will be shut down completely and reopened, then it waits for the new storage to finish loading, and only then launches the game)"
 if STEAM_USB_PREAPPROVED="$PF_UUID" "$BIN" --setup; then
-  echo "เรียบร้อย"
+  echo "Done"
 else
-  echo "ติดตั้งสำเร็จแต่รันเกมไม่สำเร็จ — ลองใหม่: $BIN --setup   หรือดูสาเหตุ: $BIN --diag   และ: $BIN --log"
+  echo "Installed successfully but failed to launch the game — try again: $BIN --setup   or see the cause: $BIN --diag   and: $BIN --log"
 fi
 echo
-echo "Game Mode (CachyOS): สลับไป Game Mode แล้วเสียบ USB (หรือเปิดเครื่องโดยเสียบค้างไว้) เกมจะรันเอง — Game Mode ไม่ถาม trust (USB เกมถัดไปที่ผ่านการตรวจจะ trust เอง)"
-echo "ถอด USB ขณะเล่น = เกมจะถูกปิดอัตโนมัติ (ทั้ง Desktop Mode และ Game Mode; Steam ยังเปิดอยู่)"
-echo "พักอัตโนมัติ: ปิดเกมแล้วพักทันที (หน่วง 3 วินาทีให้เซฟเสร็จ; หรือเสียบค้างไม่ได้เล่น) -> sync + สั่ง SSD standby โดยไม่ unmount ดึงออกได้โดยไม่ต้อง eject; เปิดเกมอีกครั้ง/มีการใช้งาน = ตื่นเอง (ดิสก์ที่เก็บเกมจริง ตรวจอัตโนมัติ ไม่ผูกชื่อ/ช่อง USB)"
-echo "ค่าพักอัตโนมัติตอนนี้: $("$BIN" --status 2>/dev/null | head -n1)"
-echo "ดูสถานะ: $BIN --status    พัก/ปลุกทันที: $BIN --park / --wake    ปรับเวลา: $BIN --autopark off|<วินาที>"
-echo "ถอดแบบเต็ม (ปิดเกม + sync + unmount + ปิดไฟอุปกรณ์) เมื่อต้องการ:  $BIN --eject"
-echo "ต่อไปนี้ แค่เสียบ USB ที่ trust แล้วเกมจะรันเอง   ดู log: journalctl --user -u steam-usb-launch.service -f"
-echo "เกม Steam: เพิ่ม storage ของ USB/SSD ใน Steam ให้เอง แล้วรันด้วย APPID (เหมือนเดิม)"
-echo "เกม non-Steam (compatdata/<ID>): สร้าง symlink  ~/.local/share/Steam/steamapps/compatdata/<ID>  ->  compatdata/<ID> บน SSD ให้เอง"
-echo "  ถอด SSD/eject = ลบ symlink (ลบเฉพาะ symlink ที่สคริปต์สร้าง) ; เสียบใหม่ = สร้างใหม่ ; ดู/จัดการ: $BIN --links | --link | --unlink"
-echo "  สร้าง shortcut + ตั้ง Proton ใน Steam Library ให้เอง (appid = เลขโฟลเดอร์ compatdata) ; แก้ Target (.exe): $BIN --target <ID> \"path\" / $BIN --start-in <ID> \"path\"  หรือแก้ไฟล์ shortcuts.json บน USB/SSD (ข้างสำเนา steam-usb-launch.sh)  (ดู: $BIN --shortcuts)"
-echo "ตัวเลือกเสริม (ไม่บังคับ): kdialog หรือ zenity = หน้าต่างถามอนุมัติ USB ใหม่บน Desktop, libnotify = แจ้งเตือนบน Desktop"
-echo "USB ตัวอื่นที่ต้องการ trust:  $BIN --trust  (ดูรายการ)  แล้ว  $BIN --trust <UUID|LABEL>"
-echo "ถอนการติดตั้งทั้งหมด (รวมถอนโปรแกรมที่ตัวติดตั้งลงไว้และไม่ได้ใช้แล้ว):  $0 --remove"
+echo "Game Mode (CachyOS): switch to Game Mode and plug in the USB (or boot with it left plugged in) and the game launches by itself — Game Mode does not ask about trust (the next game USB that passes the check is trusted automatically)"
+echo "Unplugging the USB while playing = the game is closed automatically (in both Desktop Mode and Game Mode; Steam stays open)"
+echo "Auto standby: after the game is closed it goes to standby immediately (3-second delay so saving can finish; or when plugged in but not played) -> sync + put the SSD into standby without unmounting, so it can be pulled out without ejecting; launching the game again/activity = it wakes by itself (the disk that actually holds the game is detected automatically, not tied to a name/USB port)"
+echo "Current auto standby setting: $("$BIN" --status 2>/dev/null | head -n1)"
+echo "Status: $BIN --status    Standby/wake now: $BIN --park / --wake    Adjust the delay: $BIN --autopark off|<seconds>"
+echo "Full eject when needed (close the game + sync + unmount + power off the device):  $BIN --eject"
+echo "From now on, just plug in a trusted USB and the game launches by itself   View the log: journalctl --user -u steam-usb-launch.service -f"
+echo "Steam games: the USB/SSD storage is added to Steam automatically, then launched by APPID (as before)"
+echo "Non-Steam games (compatdata/<ID>): automatically creates the symlink  ~/.local/share/Steam/steamapps/compatdata/<ID>  ->  compatdata/<ID> on the SSD"
+echo "  Unplug SSD/eject = remove the symlink (only symlinks created by the script are removed) ; plug in again = recreate it ; view/manage: $BIN --links | --link | --unlink"
+echo "  Automatically creates the shortcut + sets Proton in the Steam Library (appid = compatdata folder number) ; edit the Target (.exe): $BIN --target <ID> \"path\" / $BIN --start-in <ID> \"path\"  or edit shortcuts.json on the USB/SSD (next to the copy of steam-usb-launch.sh)  (see: $BIN --shortcuts)"
+echo "Optional extras (not required): kdialog or zenity = a dialog asking to approve a new USB on the Desktop, libnotify = Desktop notifications"
+echo "To trust another USB:  $BIN --trust  (shows the list)  then  $BIN --trust <UUID|LABEL>"
+echo "Uninstall everything (including removing programs the installer installed that are no longer used):  $0 --remove"
