@@ -2084,7 +2084,24 @@ case "${1:-}" in
     n=0
     while read -r f; do
       n=1; echo "Shortcut file on the media (you can edit Target / Start in): $f"
-      if [[ -s "$f" ]]; then cat "$f"; else echo "(does not exist yet — it will be created automatically when a game is launched from this media)"; fi
+      if [[ -s "$f" ]]; then
+        cat "$f"
+        echo
+        echo "Full paths on this machine (user: $USER_NAME, home: $HOME) — ready to copy:"
+        while IFS=$'\x1f' read -r _id _tg _si; do
+          [[ -n "$_id" && -n "$_tg" ]] || continue
+          _abs="$(sc_abs_target "$_id" "$_tg")"
+          if [[ -n "$_si" ]]; then _dir="$(sc_abs_target "$_id" "$_si")"; else _dir="${_abs%/*}"; fi
+          echo "  [$_id] Target:   $_abs"
+          echo "  [$_id] Start in: $_dir"
+        done < <(python3 -I -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1],encoding="utf-8"))["shortcuts"]
+    for k,v in d.items():
+        if isinstance(v,dict) and str(k).isdigit(): print("\x1f".join([str(k),str(v.get("Target","")),str(v.get("Start in",""))]))
+except Exception:
+    pass' "$f" 2>/dev/null)
+      else echo "(does not exist yet — it will be created automatically when a game is launched from this media)"; fi
       echo
     done < <(sc_media_files)
     [[ $n -eq 1 ]] || echo "No trusted media is plugged in (shortcuts.json lives on the USB/SSD next to the copy of $LAUNCHER_NAME)"
