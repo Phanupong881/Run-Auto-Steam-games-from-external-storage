@@ -38,6 +38,7 @@ set -eu
 [[ $EUID -ne 0 ]] || { echo "อย่ารันด้วย root/sudo — สคริปต์จะเรียก sudo เองเฉพาะส่วนที่จำเป็น"; exit 1; }
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+SELF_PATH="$(readlink -f "$0" 2>/dev/null || echo "$HERE/$(basename "$0")")"   # ต้องหาก่อน cd (ถ้า $0 เป็น path แบบ ./ จะหาไม่เจอหลัง cd)
 cd "$HOME"   # ไม่ให้โปรเซสที่ตัวติดตั้งสร้าง ค้าง cwd อยู่ในสื่อภายนอก (กัน eject ไม่ได้)
 BIN="$HOME/.local/bin/steam-usb-launch.sh"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -179,14 +180,14 @@ detect_os
 GH_REPO="${GH_REPO:-Phanupong881/Run-Auto-Steam-games-from-external-storage}"
 GH_REF="${GH_REF:-main}"
 gh_fetch() {   # $1=ชื่อไฟล์ใน repo  $2=ไฟล์ปลายทาง
-  local url="https://raw.githubusercontent.com/$GH_REPO/$GH_REF/$1"
+  local url="https://raw.githubusercontent.com/$GH_REPO/$GH_REF/$1?nocache=$(date +%s)"
   if   command -v curl >/dev/null 2>&1; then curl -fsL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 40 -o "$2" "$url"
   elif command -v wget >/dev/null 2>&1; then wget -q --https-only --timeout=15 -O "$2" "$url"
   else return 127; fi
 }
 github_verify() {   # 0 = ผ่าน/ผู้ใช้ยอมไปต่อ ; 1 = ไฟล์ไม่ตรงกับ GitHub
   local pair f src tmp want got ok=0 bad=0 unreach=0 ans
-  local -a pairs=("install-autorun.sh|$(readlink -f "$0")" "steam-usb-launch.sh|$HERE/steam-usb-launch.sh")
+  local -a pairs=("install-autorun.sh|$SELF_PATH" "steam-usb-launch.sh|$HERE/steam-usb-launch.sh")
   if [[ $SKIP_GH -eq 1 ]]; then echo "ข้ามการตรวจไฟล์กับ GitHub (--skip-github-check)"; return 0; fi
   echo "ตรวจไฟล์เทียบกับ GitHub: $GH_REPO ($GH_REF)"
   tmp="$(mktemp)"
